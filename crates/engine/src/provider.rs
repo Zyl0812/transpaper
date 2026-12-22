@@ -74,7 +74,12 @@ impl Provider {
     }
 
     fn once(&self, system: &str, user: &str, temperature: Option<f32>) -> Result<String, Failure> {
-        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(self.timeout_secs.max(5)))).timeout_connect(Some(Duration::from_secs(10))).http_status_as_error(false).build().into();
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(self.timeout_secs.max(5))))
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .http_status_as_error(false)
+            .build()
+            .into();
         let mut body = serde_json::json!({
             "model": self.model.trim(),
             "messages": [{ "role": "system", "content": system }, { "role": "user", "content": user }],
@@ -100,6 +105,9 @@ impl Provider {
             let message = format!("接口返回 {status}：{detail}");
             return Err(if status == 429 || status == 408 || status >= 500 { Failure::Temporary(message) } else { Failure::Refused(message) });
         }
-        json.pointer("/choices/0/message/content").and_then(|v| v.as_str()).map(str::to_string).ok_or_else(|| Failure::Refused("接口的回答里没有内容，可能不是 OpenAI 兼容格式".into()))
+        json.pointer("/choices/0/message/content")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .ok_or_else(|| Failure::Refused("接口的回答里没有内容，可能不是 OpenAI 兼容格式".into()))
     }
 }

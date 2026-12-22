@@ -7,8 +7,9 @@ use bilingual_engine::provider::{Failure, Provider};
 use bilingual_engine::session::Status;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Selectable, Sizable, StyledExt, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Selectable, Sizable, StyledExt, TitleBar, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, ExternalPaths, Global, PathPromptOptions, SharedString, WeakEntity, Window, actions, div, px};
 use std::path::PathBuf;
@@ -95,6 +96,23 @@ impl Shell {
         self.activate(self.docs.len() - 1, window, cx);
     }
 
+    /// 浏览器交来的在线 PDF：下载后打开。
+    pub fn open_url(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        window.push_notification(Notification::info(format!("正在下载 {url}")), cx);
+        let file = crate::doc_view::blocking("download", move || crate::link::fetch(&url));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(done) = file.recv().await else { return };
+            let _ = this.update_in(cx, |s, window, cx| {
+                window.clear_notifications(cx);
+                match done {
+                    Ok(path) => s.open(path, window, cx),
+                    Err(e) => window.push_notification(Notification::error(e), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
     fn activate(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(d) = self.docs.get(i) {
             self.active = i;
@@ -152,7 +170,11 @@ impl Shell {
             .selected_index(self.active)
             .max_width(px(220.0))
             .children(tabs.collect::<Vec<_>>())
-            .suffix(h_flex().px_1().child(Button::new("open").ghost().small().icon(IconName::Plus).tooltip("打开 PDF（Ctrl+O）").on_click(cx.listener(|s, _, window, cx| s.pick_files(window, cx)))))
+            .suffix(
+                h_flex().px_1().child(
+                    Button::new("open").ghost().small().icon(IconName::Plus).tooltip("打开 PDF（Ctrl+O）").on_click(cx.listener(|s, _, window, cx| s.pick_files(window, cx))),
+                ),
+            )
             .on_click(cx.listener(|s, i: &usize, window, cx| s.activate(*i, window, cx)))
             .on_reorder({
                 let this = cx.entity();
@@ -173,7 +195,9 @@ impl Shell {
         let fit = d.cam.fit;
         let muted = cx.theme().muted_foreground;
         let button = |id: &'static str, icon: IconName, tip: &'static str| Button::new(id).ghost().small().icon(icon).tooltip(tip);
-        let column = |id: &'static str, icon: IconName, tip: &'static str, c: Columns, cx: &mut Context<Self>| button(id, icon, tip).selected(columns == c).on_click(cx.listener(move |s, _, _, cx| s.with(cx, |d, cx| d.set_columns(c, cx))));
+        let column = |id: &'static str, icon: IconName, tip: &'static str, c: Columns, cx: &mut Context<Self>| {
+            button(id, icon, tip).selected(columns == c).on_click(cx.listener(move |s, _, _, cx| s.with(cx, |d, cx| d.set_columns(c, cx))))
+        };
         let label = |t: String| div().text_sm().text_color(muted).px_1().child(t);
         h_flex()
             .h(px(40.0))
@@ -181,8 +205,16 @@ impl Shell {
             .gap_0p5()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(button("outline", IconName::Menu, "目录").selected(self.drawer == Some(Drawer::Outline)).on_click(cx.listener(|s, _, window, cx| s.toggle(Drawer::Outline, window, cx))))
-            .child(button("search", IconName::Search, "搜索（Ctrl+F）").selected(self.drawer == Some(Drawer::Find)).on_click(cx.listener(|s, _, window, cx| s.toggle(Drawer::Find, window, cx))))
+            .child(
+                button("outline", IconName::Menu, "目录")
+                    .selected(self.drawer == Some(Drawer::Outline))
+                    .on_click(cx.listener(|s, _, window, cx| s.toggle(Drawer::Outline, window, cx))),
+            )
+            .child(
+                button("search", IconName::Search, "搜索（Ctrl+F）")
+                    .selected(self.drawer == Some(Drawer::Find))
+                    .on_click(cx.listener(|s, _, window, cx| s.toggle(Drawer::Find, window, cx))),
+            )
             .child(label(if pages > 0 { format!("{page} / {pages}") } else { String::new() }))
             .child(button("zoom-out", IconName::Minus, "缩小（Ctrl+-）").on_click(cx.listener(|s, _, _, cx| s.with(cx, |d, cx| d.zoom_step(false, cx)))))
             .child(label(format!("{:.0}%", zoom * 100.0)))
@@ -201,11 +233,22 @@ impl Shell {
         let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
         let (text, color, action): (SharedString, _, Option<Button>) = match doc.read(cx).status()? {
             Status::Waiting => ("正在分析版面……".into(), muted, None),
+            Status::Recognizing => ("扫描页，正在识别文字……".into(), muted, None),
             Status::Working(done, all) => (format!("翻译中 {done} / {all} 段").into(), muted, None),
             Status::Done | Status::Empty { scan: false } => return None,
-            Status::Empty { scan: true } => ("扫描页，没有可翻译的文字".into(), muted, None),
-            Status::Failed(Failure::Unconfigured) => ("还没有配置翻译模型".into(), muted, Some(Button::new("setup").label("配置").on_click(|_, window, cx| crate::settings::open(window, cx)))),
-            Status::Failed(f) => (f.to_string().into(), danger, Some(Button::new("retry").label("重试").on_click(cx.listener(|s, _, _, cx| if let Some(d) = s.doc() { Self::refresh(&d, cx) })))),
+            Status::Empty { scan: true } => ("扫描页，没有认出文字".into(), muted, None),
+            Status::Failed(Failure::Unconfigured) => {
+                ("还没有配置翻译模型".into(), muted, Some(Button::new("setup").label("配置").on_click(|_, window, cx| crate::settings::open(window, cx))))
+            }
+            Status::Failed(f) => (
+                f.to_string().into(),
+                danger,
+                Some(Button::new("retry").label("重试").on_click(cx.listener(|s, _, _, cx| {
+                    if let Some(d) = s.doc() {
+                        Self::refresh(&d, cx)
+                    }
+                }))),
+            ),
         };
         Some(h_flex().gap_2().px_2().min_w_0().child(div().text_sm().text_color(color).truncate().max_w(px(420.0)).child(text)).children(action.map(|b| b.xsmall().outline())))
     }
@@ -261,8 +304,22 @@ impl Shell {
                 h_flex()
                     .gap_1()
                     .child(div().flex_1().text_xs().text_color(cx.theme().muted_foreground).child(state))
-                    .child(Button::new("prev").ghost().xsmall().icon(IconName::ChevronUp).tooltip("上一处（Shift+F3）").on_click(cx.listener(|s, _, _, cx| s.with(cx, |d, cx| d.step_hit(false, cx)))))
-                    .child(Button::new("next").ghost().xsmall().icon(IconName::ChevronDown).tooltip("下一处（F3）").on_click(cx.listener(|s, _, _, cx| s.with(cx, |d, cx| d.step_hit(true, cx))))),
+                    .child(
+                        Button::new("prev")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::ChevronUp)
+                            .tooltip("上一处（Shift+F3）")
+                            .on_click(cx.listener(|s, _, _, cx| s.with(cx, |d, cx| d.step_hit(false, cx)))),
+                    )
+                    .child(
+                        Button::new("next")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::ChevronDown)
+                            .tooltip("下一处（F3）")
+                            .on_click(cx.listener(|s, _, _, cx| s.with(cx, |d, cx| d.step_hit(true, cx)))),
+                    ),
             )
             .into_any_element()
     }
@@ -309,7 +366,10 @@ impl Shell {
                     .children((!configured).then(|| Button::new("start-setup").outline().label("配置翻译模型").on_click(|_, window, cx| crate::settings::open(window, cx)))),
             )
             .children((!recent.is_empty()).then(|| {
-                v_flex().w(px(560.0)).child(div().px_3().pb_1().text_xs().font_semibold().text_color(muted).child("最近打开")).child(v_flex().id("recents").max_h(px(320.0)).overflow_y_scroll().children(recent))
+                v_flex()
+                    .w(px(560.0))
+                    .child(div().px_3().pb_1().text_xs().font_semibold().text_color(muted).child("最近打开"))
+                    .child(v_flex().id("recents").max_h(px(320.0)).overflow_y_scroll().children(recent))
             }))
     }
 }

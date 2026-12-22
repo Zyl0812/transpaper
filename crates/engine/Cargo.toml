@@ -1,9 +1,9 @@
 [package]
 name = "bilingual-engine"
 version.workspace = true
+publish = false
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
 description = "双语对照的无界面内核：切分、公式保护、翻译、排版、对齐、缓存。"
 
 [dependencies]

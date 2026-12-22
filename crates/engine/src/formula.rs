@@ -11,7 +11,29 @@ use std::ops::Range;
 pub fn math_font(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     const PREFIX: [&str; 23] = [
-        "cmmi", "cmsy", "cmex", "cmbsy", "cmmib", "msam", "msbm", "eufm", "eusm", "eurm", "rsfs", "wasy", "stmary", "esint", "mtmi", "mtsy", "mtex", "mathematicalpi", "txsy", "txmi", "pxmi", "rtxmi", "ntxmi",
+        "cmmi",
+        "cmsy",
+        "cmex",
+        "cmbsy",
+        "cmmib",
+        "msam",
+        "msbm",
+        "eufm",
+        "eusm",
+        "eurm",
+        "rsfs",
+        "wasy",
+        "stmary",
+        "esint",
+        "mtmi",
+        "mtsy",
+        "mtex",
+        "mathematicalpi",
+        "txsy",
+        "txmi",
+        "pxmi",
+        "rtxmi",
+        "ntxmi",
     ];
     PREFIX.iter().any(|p| n.starts_with(p)) || n.starts_with("symbol") || n.contains("math") || n.contains("newtxmi") || n.contains("standardsym")
 }
@@ -32,11 +54,48 @@ fn plain_in_math(c: char) -> bool {
 
 /// 两侧都要有操作数的运算符和关系符。
 fn binary(c: char) -> bool {
-    matches!(c, '=' | '<' | '>' | '+' | '−' | '-' | '×' | '÷' | '±' | '·' | '/' | '∗' | '∼' | '∈' | '∉' | '⊂' | '⊆' | '≤' | '≥' | '≪' | '≫' | '≈' | '≠' | '≡' | '∝' | '→' | '←' | '↦' | '⊕' | '⊗' | '⊙' | '◦' | '∪' | '∩' | '|')
+    matches!(
+        c,
+        '=' | '<'
+            | '>'
+            | '+'
+            | '−'
+            | '-'
+            | '×'
+            | '÷'
+            | '±'
+            | '·'
+            | '/'
+            | '∗'
+            | '∼'
+            | '∈'
+            | '∉'
+            | '⊂'
+            | '⊆'
+            | '≤'
+            | '≥'
+            | '≪'
+            | '≫'
+            | '≈'
+            | '≠'
+            | '≡'
+            | '∝'
+            | '→'
+            | '←'
+            | '↦'
+            | '⊕'
+            | '⊗'
+            | '⊙'
+            | '◦'
+            | '∪'
+            | '∩'
+            | '|'
+    )
 }
 
 const FUNCTIONS: [&str; 26] = [
-    "log", "ln", "exp", "max", "min", "sin", "cos", "tan", "arg", "argmax", "argmin", "sup", "inf", "lim", "det", "dim", "tr", "var", "cov", "pr", "softmax", "sigmoid", "tanh", "relu", "sign", "mod",
+    "log", "ln", "exp", "max", "min", "sin", "cos", "tan", "arg", "argmax", "argmin", "sup", "inf", "lim", "det", "dim", "tr", "var", "cov", "pr", "softmax", "sigmoid", "tanh",
+    "relu", "sign", "mod",
 ];
 
 struct Token {
@@ -163,7 +222,10 @@ fn split(row: &Row<'_>, w: Range<usize>, out: &mut Vec<Token>) {
         math.fill(false);
     }
     // 小型大写（“INITIALIZATION” 的 NITIALIZATION 比首字母小一号）是正文，不是上下标。
-    if w.clone().all(|i| !ch(i).is_alphabetic() || ch(i).is_uppercase()) && w.clone().filter(|&i| row.small(i) && ch(i).is_alphabetic()).count() >= 2 && !w.clone().any(|i| row.symbol(i)) {
+    if w.clone().all(|i| !ch(i).is_alphabetic() || ch(i).is_uppercase())
+        && w.clone().filter(|&i| row.small(i) && ch(i).is_alphabetic()).count() >= 2
+        && !w.clone().any(|i| row.symbol(i))
+    {
         math.fill(false);
     }
     if !math.iter().any(|m| *m) {
@@ -242,19 +304,22 @@ pub fn display(tp: &TextPage, line: &[usize]) -> bool {
     let ch = |i: usize| tp.chars[line[i]].c;
     let inked = |r: Range<usize>| r.filter(|&i| !ch(i).is_whitespace()).count();
     let (math, all) = (spans.iter().map(|s| inked(s.clone())).sum::<usize>(), inked(0..line.len()));
-    if all == 0 || math * 2 < all {
+    // 识别出来的文字没有字体可看：有等号、又没有一个像样的单词，也是公式。
+    let equation = (0..line.len()).any(|i| ch(i) == '=');
+    if all == 0 || (math * 2 < all && !equation) {
         return false;
     }
-    let (mut words, mut run) = (0, 0);
+    // 三个字母以上、带元音的才算单词：识别出来的 “Wsx” 是 W 带下标 s 乘 x。
+    let (mut words, mut run) = (0, String::new());
     for i in 0..=line.len() {
         if i < line.len() && ch(i).is_alphabetic() && !spans.iter().any(|s| s.contains(&i)) {
-            run += 1;
+            run.push(ch(i).to_ascii_lowercase());
         } else {
-            words += usize::from(run >= 3);
-            run = 0;
+            words += usize::from(run.chars().count() >= 3 && run.contains(['a', 'e', 'i', 'o', 'u', 'y']));
+            run.clear();
         }
     }
-    words <= 1
+    words <= usize::from(math * 2 >= all)
 }
 
 /// 伪代码的一行（`Require:`、`while … do`、`x ← …`），和独立公式一样原样保留。
@@ -266,7 +331,10 @@ pub fn pseudocode(tp: &TextPage, line: &[usize]) -> bool {
     }
     let words = text.split_whitespace().count();
     let first = text.split_whitespace().next().unwrap_or("");
-    if ["while", "for", "if", "else", "repeat", "until", "return", "function", "procedure"].contains(&first) && (words <= 4 || text.ends_with(" do") || text.ends_with(" then")) && !text.ends_with(['.', ',']) {
+    if ["while", "for", "if", "else", "repeat", "until", "return", "function", "procedure"].contains(&first)
+        && (words <= 4 || text.ends_with(" do") || text.ends_with(" then"))
+        && !text.ends_with(['.', ','])
+    {
         return true;
     }
     // 赋值语句：箭头左边很短，不会是正文里的一句话。

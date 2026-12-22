@@ -10,7 +10,8 @@ use crate::right::Right;
 use crate::segment::{self, Page, Survey, Unit};
 use crate::translate::{self, lookup::Card};
 use crate::typeset::{self, Target};
-use reader_core::{CancelToken, Document, Result};
+use reader_core::ocr::OcrCacheRef;
+use reader_core::{CancelToken, Document, OcrCache, OcrEngine, OcrParams, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -23,11 +24,15 @@ const BATCH: usize = 2000;
 pub enum Status {
     /// 排队或正在切分。
     Waiting,
+    /// 扫描页，正在识别文字。
+    Recognizing,
     /// 已译完多少段、共多少段。
     Working(usize, usize),
     Done,
-    /// 这一页没有可译的文字；`scan` 表示它是扫描图像。
-    Empty { scan: bool },
+    /// 这一页没有可译的文字；`scan` 表示它是扫描图像，而且没有认出文字。
+    Empty {
+        scan: bool,
+    },
     Failed(Failure),
 }
 
@@ -37,6 +42,9 @@ struct Inner {
     cache: Cache,
     provider: RwLock<Arc<Provider>>,
     survey: OnceLock<Option<Survey>>,
+    /// 首次遇到扫描页时才加载（模型几十兆）。
+    ocr: OnceLock<Option<OcrEngine>>,
+    ocr_cache: OcrCacheRef,
     /// 已经有译文显示出来的页的切分结果。
     pages: Mutex<HashMap<usize, Arc<Page>>>,
     status: Mutex<HashMap<usize, Status>>,
@@ -96,6 +104,8 @@ impl Session {
             doc,
             provider: RwLock::new(Arc::new(provider)),
             survey: OnceLock::new(),
+            ocr: OnceLock::new(),
+            ocr_cache: OcrCache::new(cache_root.join("ocr"), 64 << 20),
             pages: Mutex::default(),
             status: Mutex::default(),
             wanted: Mutex::default(),
@@ -186,7 +196,7 @@ impl Session {
 
     /// 阻塞到这几页都有结果（命令行用）。
     pub fn wait(&self, pages: &[usize]) {
-        while pages.iter().any(|p| matches!(self.status(*p), None | Some(Status::Waiting | Status::Working(..)))) {
+        while pages.iter().any(|p| matches!(self.status(*p), None | Some(Status::Waiting | Status::Recognizing | Status::Working(..)))) {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
@@ -238,7 +248,14 @@ impl Inner {
         let Some(survey) = survey else {
             return self.set(epoch, n, Status::Failed(Failure::Refused("读不出这份文档的文字".into())));
         };
-        let page = match segment::page(&self.doc, n, survey, &self.stop) {
+        let mut cut = segment::page(&self.doc, n, survey, &self.stop);
+        if cut.as_ref().is_ok_and(|p| p.text.chars.is_empty() && !p.content.images.is_empty()) {
+            self.set(epoch, n, Status::Recognizing);
+            if self.recognize(n) {
+                cut = segment::page(&self.doc, n, survey, &self.stop);
+            }
+        }
+        let page = match cut {
             Ok(mut p) => {
                 typeset::widen(&mut p.units);
                 Arc::new(p)
@@ -308,11 +325,28 @@ impl Inner {
         });
         let left = targets.iter().filter(|t| t.is_none()).count();
         let failure = failure.into_inner().unwrap_or_else(|e| e.into_inner());
-        self.set(epoch, n, match failure {
-            _ if left == 0 => Status::Done,
-            Some(f) => Status::Failed(f),
-            None => Status::Failed(Failure::Temporary(format!("有 {left} 段模型没有正确返回"))),
-        });
+        self.set(
+            epoch,
+            n,
+            match failure {
+                _ if left == 0 => Status::Done,
+                Some(f) => Status::Failed(f),
+                None => Status::Failed(Failure::Temporary(format!("有 {left} 段模型没有正确返回"))),
+            },
+        );
+    }
+
+    /// 识别一页扫描图，把文字并进左栏的文字层（左栏因此也能选字、搜索）。
+    fn recognize(&self, n: usize) -> bool {
+        let engine = self.ocr.get_or_init(|| OcrEngine::platform_default(models().as_deref(), vec!["en-US".into()], false).map_err(|e| tracing::warn!("文字识别不可用：{e}")).ok());
+        let Some(engine) = engine else { return false };
+        match self.doc.recognize_cached(n, engine, OcrParams { force: true, ..Default::default() }, Some(&self.ocr_cache), &self.stop) {
+            Ok(page) => page.word_count() > 0,
+            Err(e) => {
+                tracing::warn!("第 {} 页识别失败：{e}", n + 1);
+                false
+            }
+        }
     }
 
     /// 翻译一批段落。整批里不合格的段落单独再问一次。
@@ -345,7 +379,8 @@ impl Inner {
 
     /// 用目前已有的译文重排这一页。
     fn show(&self, epoch: u64, n: usize, page: &Arc<Page>, targets: &[Option<Vec<Target>>]) {
-        let blocks: Vec<Block> = targets.iter().enumerate().filter_map(|(unit, t)| t.as_ref().map(|t| Block { unit, targets: t.clone(), set: typeset::set(&page.units[unit], t) })).collect();
+        let blocks: Vec<Block> =
+            targets.iter().enumerate().filter_map(|(unit, t)| t.as_ref().map(|t| Block { unit, targets: t.clone(), set: typeset::set(&page.units[unit], t) })).collect();
         if blocks.is_empty() || self.epoch.load(Ordering::Acquire) != epoch {
             return;
         }
@@ -361,6 +396,15 @@ impl Inner {
             None => tracing::warn!("第 {} 页合成失败", n + 1),
         }
     }
+}
+
+/// PP-OCR 模型的位置：Darkline 自己的模型目录，或本机安装的 Darkline 里带的那份。都没有时返回
+/// `None`，由 Windows 自带的识别顶上（对歪斜、低清的扫描件明显差一些）。
+fn models() -> Option<PathBuf> {
+    let home = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".cache/reader-ocr/models"));
+    let installed = std::env::var_os("LOCALAPPDATA").map(|h| PathBuf::from(h).join("Programs/Darkline/ocr-models"));
+    let set = std::env::var_os("READER_OCR_MODELS").map(PathBuf::from);
+    [set, home, installed].into_iter().flatten().find(|d| std::fs::read_dir(d).is_ok_and(|mut f| f.next().is_some()))
 }
 
 /// 默认缓存目录由桌面端给出；命令行可以指定。

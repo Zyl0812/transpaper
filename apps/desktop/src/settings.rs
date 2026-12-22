@@ -5,12 +5,14 @@ use crate::shell::Shell;
 use bilingual_engine::provider::Provider;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, Window, div, px};
 
 /// 常见服务的地址；模型名由用户自己填，写死了很快就过时。
-const PRESETS: [(&str, &str); 4] = [("OpenAI", "https://api.openai.com/v1"), ("DeepSeek", "https://api.deepseek.com/v1"), ("Ollama", "http://localhost:11434/v1"), ("LM Studio", "http://localhost:1234/v1")];
+const PRESETS: [(&str, &str); 4] =
+    [("OpenAI", "https://api.openai.com/v1"), ("DeepSeek", "https://api.deepseek.com/v1"), ("Ollama", "http://localhost:11434/v1"), ("LM Studio", "http://localhost:1234/v1")];
 
 struct Form {
     url: Entity<InputState>,
@@ -43,7 +45,13 @@ pub fn open(window: &mut Window, cx: &mut App) {
 impl Form {
     fn provider(&self, cx: &App) -> Provider {
         let text = |s: &Entity<InputState>| s.read(cx).value().trim().to_string();
-        Provider { base_url: text(&self.url), model: text(&self.model), api_key: text(&self.key), concurrency: text(&self.parallel).parse().unwrap_or(self.base.concurrency).clamp(1, 32), ..self.base.clone() }
+        Provider {
+            base_url: text(&self.url),
+            model: text(&self.model),
+            api_key: text(&self.key),
+            concurrency: text(&self.parallel).parse().unwrap_or(self.base.concurrency).clamp(1, 32),
+            ..self.base.clone()
+        }
     }
 
     fn test(&mut self, cx: &mut Context<Self>) {
@@ -86,6 +94,15 @@ impl Render for Form {
             .child(field("API 密钥（本地模型可留空）", Input::new(&self.key).mask_toggle()))
             .child(field("同时请求数", Input::new(&self.parallel)))
             .children(verdict.map(|(t, c)| div().text_sm().text_color(c).child(t)))
+            .child(h_flex().gap_2().child(div().flex_1().text_sm().text_color(muted).child("配合浏览器扩展，从网页一键打开 PDF")).child(
+                Button::new("link").small().outline().label("允许浏览器唤起").on_click(|_, window, cx| {
+                    let note = match crate::link::register() {
+                        Ok(()) => Notification::success("已登记。再到浏览器里加载 extension 目录里的扩展即可。"),
+                        Err(e) => Notification::error(e),
+                    };
+                    window.push_notification(note, cx);
+                }),
+            ))
             .child(
                 h_flex()
                     .pt_2()

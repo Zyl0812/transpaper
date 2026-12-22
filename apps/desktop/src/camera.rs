@@ -28,7 +28,13 @@ pub struct Camera {
 impl Camera {
     pub fn new(sizes: Vec<Size>) -> Camera {
         let mut sum = 0.0;
-        let before = sizes.iter().map(|s| { sum += s.h; sum - s.h }).collect();
+        let before = sizes
+            .iter()
+            .map(|s| {
+                sum += s.h;
+                sum - s.h
+            })
+            .collect();
         let widest = sizes.iter().map(|s| s.w).fold(1.0, f32::max);
         Camera { before, widest, sizes, zoom: 1.0, fit: true, scroll: [0.0; 2], viewport: [0.0; 2], scale: 1.0 }
     }

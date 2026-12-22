@@ -1,9 +1,9 @@
 [package]
 name = "bilingual-cli"
 version.workspace = true
+publish = false
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
 description = "内核的命令行入口，用于无界面验证。"
 
 [dependencies]

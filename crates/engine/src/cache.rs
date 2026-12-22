@@ -30,7 +30,11 @@ impl<V: Serialize + DeserializeOwned + Clone> Table<V> {
         let mut rows = self.rows.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(mut line) = serde_json::to_string(&(&key, &value)) {
             line.push('\n');
-            let done = self.path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::OpenOptions::new().create(true).append(true).open(&self.path)?.write_all(line.as_bytes()));
+            let done = self
+                .path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::OpenOptions::new().create(true).append(true).open(&self.path)?.write_all(line.as_bytes()));
             if let Err(e) = done {
                 tracing::warn!("写缓存失败 {}：{e}", self.path.display());
             }

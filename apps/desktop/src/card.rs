@@ -34,9 +34,13 @@ pub fn card(v: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
 }
 
 fn content(p: &Picked, cx: &mut Context<DocView>) -> Vec<AnyElement> {
-    let ask = |label: &'static str, cx: &mut Context<DocView>| h_flex().child(Button::new("ask").small().outline().label(label).on_click(cx.listener(|v, _, _, cx| v.ask(cx)))).into_any_element();
+    let ask = |label: &'static str, cx: &mut Context<DocView>| {
+        h_flex().child(Button::new("ask").small().outline().label(label).on_click(cx.listener(|v, _, _, cx| v.ask(cx)))).into_any_element()
+    };
     match &p.answer {
-        Answer::Waiting => vec![h_flex().gap_2().child(Spinner::new().small()).child(div().text_sm().text_color(cx.theme().muted_foreground).child("正在查词……")).into_any_element()],
+        Answer::Waiting => {
+            vec![h_flex().gap_2().child(Spinner::new().small()).child(div().text_sm().text_color(cx.theme().muted_foreground).child("正在查词……")).into_any_element()]
+        }
         Answer::Idle => vec![line("原文", p.source.clone(), cx).into_any_element(), ask("解释这一段", cx)],
         Answer::Failed(f) => {
             let text = div().text_sm().text_color(cx.theme().danger).child(f.to_string()).into_any_element();

@@ -124,7 +124,14 @@ pub fn source_text(page: &Page, c: &Composed, s: Spot) -> String {
 /// 模型给出的译文片段在右栏的位置（在左栏划词时用）。
 pub fn target_phrase_rects(c: &Composed, s: Spot, phrase: &str) -> Vec<Rect> {
     let Some(b) = c.blocks.get(s.block) else { return Vec::new() };
-    let placed: Vec<(&Placed, char)> = b.set.placed.iter().filter(|p| p.target == s.target).filter_map(|p| if let Ink::Char(c, _) = p.ink { Some((p, c)) } else { None }).filter(|(_, c)| c.is_alphanumeric()).collect();
+    let placed: Vec<(&Placed, char)> = b
+        .set
+        .placed
+        .iter()
+        .filter(|p| p.target == s.target)
+        .filter_map(|p| if let Ink::Char(c, _) = p.ink { Some((p, c)) } else { None })
+        .filter(|(_, c)| c.is_alphanumeric())
+        .collect();
     let needle: Vec<char> = phrase.chars().filter(|c| c.is_alphanumeric()).collect();
     if needle.is_empty() || needle.len() > placed.len() {
         return Vec::new();

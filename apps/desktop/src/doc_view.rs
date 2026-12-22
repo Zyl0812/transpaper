@@ -9,7 +9,10 @@ use bilingual_engine::translate::lookup::Card;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Bounds, ClipboardItem, Context, CursorStyle, FocusHandle, Focusable, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Window, canvas, div, fill, px, rgba, size};
+use gpui_kit::{
+    App, Bounds, ClipboardItem, Context, CursorStyle, FocusHandle, Focusable, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels,
+    Point, ScrollDelta, ScrollEvent, SharedString, Window, canvas, div, fill, px, rgba, size,
+};
 use reader_core::{CancelToken, Document, Granularity, LinkTarget, OutlineItem, Rect, SearchHit, SearchOptions, Selection};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -244,15 +247,6 @@ impl DocView {
         self.session()?.status(self.cam.current())
     }
 
-    /// 没有还在路上的活（验证脚本用）。
-    pub fn settled(&self) -> bool {
-        match &self.state {
-            State::Opening => false,
-            State::Failed(_) => true,
-            State::Ready(_) => !matches!(self.status(), None | Some(Status::Waiting | Status::Working(..))) && !self.tiles.busy() && !matches!(self.picked, Some(Picked { answer: Answer::Waiting, .. })),
-        }
-    }
-
     // ---- 相机 ----
 
     fn moved(&mut self, cx: &mut Context<Self>) {
@@ -475,7 +469,9 @@ impl DocView {
     fn pick(&mut self, cx: &mut Context<Self>) {
         let Some((side, sel)) = self.selection else { return };
         let Some(session) = self.session().cloned() else { return };
-        let Some(text) = self.doc(side).and_then(|d| d.selection_text(&sel).ok()).map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty()) else { return };
+        let Some(text) = self.doc(side).and_then(|d| d.selection_text(&sel).ok()).map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty()) else {
+            return;
+        };
         let Some((page, rects)) = self.selected().into_iter().max_by_key(|(_, r)| r.len()).filter(|(_, r)| !r.is_empty()) else { return };
         let Some((src, c)) = session.page(page) else { return };
         let found = match side {
@@ -643,6 +639,11 @@ impl DocView {
     /// 布局得到栏的位置后准备这一帧。两栏等宽，以先布局的那栏为准。
     fn prepare(&mut self, side: Side, at: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Vec<PageDraw> {
         self.origin[side as usize] = at.origin;
+        // 滚动条贴在整个阅读区的右边，不是左栏的右边。
+        if side == Side::Right || !self.shows(Side::Right) {
+            let first = if self.shows(Side::Left) { self.origin[0] } else { at.origin };
+            self.bar.0.borrow_mut().view = Bounds::from_corners(first, at.bottom_right());
+        }
         let lead = if self.shows(Side::Left) { Side::Left } else { Side::Right };
         if side == lead {
             if self.cam.resize([at.size.width.into(), at.size.height.into()], window.scale_factor()) {
@@ -670,7 +671,7 @@ impl DocView {
                 cx.defer_in(window, |_, _, cx| cx.notify());
             }
             let mut b = self.bar.0.borrow_mut();
-            (b.view, b.at, b.height) = (at, self.cam.scroll[1], self.cam.height());
+            (b.at, b.height) = (self.cam.scroll[1], self.cam.height());
         }
         let Some(s) = self.session().cloned() else { return Vec::new() };
         let steady = self.zoomed.is_none_or(|t| t.elapsed() >= SETTLE);
@@ -733,8 +734,19 @@ impl DocView {
             .on_mouse_down(MouseButton::Left, cx.listener(move |v, e, window, cx| v.mouse_down(side, e, window, cx)))
             .on_mouse_move(cx.listener(move |v, e, _, cx| v.mouse_move(side, e, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(move |v, e, _, cx| v.mouse_up(side, e, cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(move |v, e, _, cx| if v.selection.is_some_and(|(s, _)| s == side) { v.mouse_up(side, e, cx) }))
-            .on_hover(cx.listener(|v, inside: &bool, _, cx| if !inside { v.set_hover(None, cx) }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(move |v, e, _, cx| {
+                    if v.selection.is_some_and(|(s, _)| s == side) {
+                        v.mouse_up(side, e, cx)
+                    }
+                }),
+            )
+            .on_hover(cx.listener(|v, inside: &bool, _, cx| {
+                if !inside {
+                    v.set_hover(None, cx)
+                }
+            }))
             .on_scroll(cx.listener(move |v, e, _, cx| v.wheel(side, e, cx)))
             .on_pinch(cx.listener(move |v, e: &PinchEvent, _, cx| {
                 let at = v.local(side, e.position);
@@ -769,11 +781,7 @@ impl Render for DocView {
         let left = self.shows(Side::Left).then(|| self.column(Side::Left, cx).into_any_element());
         let right = self.shows(Side::Right).then(|| self.column(Side::Right, cx).into_any_element());
         let divider = (left.is_some() && right.is_some()).then(|| div().w(px(1.0)).h_full().bg(line));
-        base.children(left)
-            .children(divider)
-            .children(right)
-            .child(div().absolute().inset_0().child(Scrollbar::vertical(&self.bar)))
-            .children(crate::card::card(self, cx))
+        base.children(left).children(divider).children(right).child(div().absolute().inset_0().child(Scrollbar::vertical(&self.bar))).children(crate::card::card(self, cx))
     }
 }
 

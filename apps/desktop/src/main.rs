@@ -6,24 +6,39 @@ mod camera;
 mod card;
 mod config;
 mod doc_view;
+mod inbox;
+mod link;
 mod settings;
 mod shell;
 mod tiles;
 
 use gpui_kit::component::{Theme, TitleBar};
 use gpui_kit::prelude::*;
-use gpui_kit::{Bounds, KeyBinding, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{Bounds, Context, KeyBinding, Window, WindowBounds, WindowOptions, px, size};
 use shell::Shell;
 use std::path::PathBuf;
 
-/// 命令行里的文件；`--` 之后一律按文件算（资源管理器这样传）。
-fn files(args: &[String]) -> Vec<PathBuf> {
+/// 命令行里的文件（换成绝对路径，因为可能要交给另一个进程）和深链接；`--` 之后不再有选项。
+fn targets(args: &[String]) -> Vec<String> {
     let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
-    args[..end].iter().filter(|a| !a.starts_with('-')).chain(args.iter().skip(end + 1)).map(PathBuf::from).collect()
+    let absolute = |a: &String| if a.starts_with(brand::ID) { a.clone() } else { std::path::absolute(a).map_or_else(|_| a.clone(), |p| p.to_string_lossy().into_owned()) };
+    args[..end].iter().filter(|a| !a.starts_with('-')).chain(args.iter().skip(end + 1)).map(absolute).collect()
+}
+
+fn open(s: &mut Shell, targets: &[String], window: &mut Window, cx: &mut Context<Shell>) {
+    for t in targets {
+        match link::parse(t) {
+            Some(url) => s.open_url(url, window, cx),
+            None if t.starts_with(brand::ID) => {}
+            None => s.open(PathBuf::from(t), window, cx),
+        }
+    }
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = targets(&std::env::args().skip(1).collect::<Vec<_>>());
+    // 已经开着就把文件交给那个窗口，自己退出。
+    let Some(inbox) = inbox::claim(&args) else { return };
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
         Theme::sync_system_appearance(None, cx);
@@ -42,7 +57,12 @@ fn main() {
             KeyBinding::new("f3", shell::NextHit, reader),
             KeyBinding::new("shift-f3", shell::PrevHit, reader),
         ]);
-        cx.on_window_closed(|cx, _| if cx.windows().is_empty() { cx.quit() }).detach();
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1360.0), px(900.0)), cx))),
             window_min_size: Some(size(px(720.0), px(480.0))),
@@ -52,10 +72,20 @@ fn main() {
             window.set_window_title(brand::NAME);
             window.observe_window_appearance(|window, cx| Theme::sync_system_appearance(Some(window), cx)).detach();
             cx.new(|cx| {
+                cx.spawn_in(window, async move |this, cx| {
+                    while let Ok(args) = inbox.recv().await {
+                        let shown = this.update_in(cx, |s, window, cx| {
+                            window.activate_window();
+                            open(s, &args, window, cx);
+                        });
+                        if shown.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
                 let mut s = Shell::new(window, cx);
-                for f in files(&args) {
-                    s.open(f, window, cx);
-                }
+                open(&mut s, &args, window, cx);
                 s
             })
         })

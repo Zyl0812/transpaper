@@ -96,7 +96,21 @@ fn segments(pdf: &Path, page: usize) -> Result<(), String> {
     println!("测量 {:.0} ms，切分 {:.0} ms，{} 段", surveyed.as_secs_f64() * 1e3, (t.elapsed() - surveyed).as_secs_f64() * 1e3, p.units.len());
     for (i, u) in p.units.iter().enumerate() {
         let r = u.rect;
-        println!("\n#{i} {:?} {:?} [{:.0} {:.0} {:.0} {:.0}] 下沿 {:.0} 字号 {:.1} 粗{} 衬线{} 缩进 {:.1} {} 行", u.kind, u.align, r.x0, r.y0, r.x1, r.y1, u.floor, u.size, u.bold, u.serif, u.indent, u.lines.len());
+        println!(
+            "\n#{i} {:?} {:?} [{:.0} {:.0} {:.0} {:.0}] 下沿 {:.0} 字号 {:.1} 粗{} 衬线{} 缩进 {:.1} {} 行",
+            u.kind,
+            u.align,
+            r.x0,
+            r.y0,
+            r.x1,
+            r.y1,
+            u.floor,
+            u.size,
+            u.bold,
+            u.serif,
+            u.indent,
+            u.lines.len()
+        );
         for (k, s) in u.sentences.iter().enumerate() {
             println!("  [{}] {}", k + 1, s.text);
         }

@@ -44,10 +44,6 @@ impl Tiles {
         Tiles { renderer, shown: HashMap::new() }
     }
 
-    pub fn busy(&self) -> bool {
-        self.renderer.busy()
-    }
-
     /// 为两栏准备这一帧：排渲染任务、收下已画好的图块。返回每栏要画的页，以及是否还有图块
     /// 等着下一帧上传。`steady` 为假（正在连续缩放）时只用现有图块拉伸，不为每一步都重画。
     pub fn frame(&mut self, docs: [Option<&Document>; 2], cam: &Camera, steady: bool, window: &mut Window) -> ([Vec<PageDraw>; 2], bool) {
@@ -126,7 +122,12 @@ impl Tiles {
         // 某页的新图块还没到齐时，旧缩放、旧译文的图块继续垫着，换上时不闪白。
         let ids: Vec<u64> = shown().map(|(d, _)| d.id()).collect();
         let waiting: HashSet<(u64, u32)> = keep.iter().filter(|k| !self.shown.contains_key(k)).map(|k| (k.doc, k.page)).collect();
-        let stale: Vec<TileKey> = self.shown.keys().filter(|k| !keep.contains(k) && !(ids.contains(&k.doc) && vis.contains(&(k.page as usize)) && (!steady || waiting.contains(&(k.doc, k.page))))).copied().collect();
+        let stale: Vec<TileKey> = self
+            .shown
+            .keys()
+            .filter(|k| !keep.contains(k) && !(ids.contains(&k.doc) && vis.contains(&(k.page as usize)) && (!steady || waiting.contains(&(k.doc, k.page)))))
+            .copied()
+            .collect();
         for key in stale {
             if let Some(Shown { paint: Paint::Image(image), .. }) = self.shown.remove(&key) {
                 let _ = window.drop_image(image);

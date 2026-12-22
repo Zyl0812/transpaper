@@ -85,6 +85,14 @@ pub struct Page {
     pub text: TextPage,
     pub content: PageContent,
     pub units: Vec<Unit>,
+    /// 页面是一张图：文字来自识别（或扫描软件埋的隐形文字层），隐藏字形没有用，要盖住图上的字。
+    pub picture: bool,
+}
+
+/// 图像铺满大半页，而且没有真正画出来的文字。
+fn picture(size: reader_core::Size, text: &TextPage, content: &PageContent) -> bool {
+    let covered: f32 = content.images.iter().map(|q| q.bbox().area()).sum();
+    covered > 0.6 * size.w * size.h && content.glyphs.iter().filter(|g| !g.invisible && !g.text.trim().is_empty()).count() * 10 < text.chars.len().max(200)
 }
 
 /// 文档级的测量，打开时算一次，各页共用。
@@ -174,7 +182,17 @@ pub fn page(doc: &Document, page: usize, survey: &Survey, cancel: &CancelToken) 
         let tail = u.lines[last..].iter().map(|l| l.rect).reduce(|a, r| a.union(&r)).unwrap_or(u.rect);
         u.floor = boxes.iter().filter(|b| b.y0 >= tail.y1 - 1.0 && b.x0 < tail.x1 - 1.0 && b.x1 > tail.x0 + 1.0).map(|b| b.y0).fold(bottom, f32::min).max(tail.y1);
     }
-    Ok(Page { page, text, content, units })
+    let picture = picture(text.size, &text, &content);
+    if picture {
+        // 识别给出的字号是按行框估的，逐段忽大忽小；正文统一到全页的中位数。
+        let mut sizes: Vec<f32> = units.iter().filter(|u| u.kind == Kind::Body && u.lines.len() > 1).map(|u| u.size).collect();
+        sizes.sort_by(f32::total_cmp);
+        if let Some(&m) = sizes.get(sizes.len() / 2) {
+            // 单行的可能是没认出来的标题，差得多就不动。
+            units.iter_mut().filter(|u| u.kind != Kind::Heading && (u.size / m - 1.0).abs() < if u.lines.len() > 1 { 0.35 } else { 0.12 }).for_each(|u| u.size = m);
+        }
+    }
+    Ok(Page { page, text, content, units, picture })
 }
 
 /// `reader-export` 的一个块，换成我们的行。
@@ -225,7 +243,8 @@ fn level(a: &Rect, b: &Rect) -> f32 {
 /// 把 `more` 并进同一行，按横坐标插到该在的位置。
 fn merge(tp: &TextPage, line: &mut Line, more: &Line) {
     let left = |l: &Line| l.chars.first().map_or(0.0, |&i| tp.chars[i].quad.points[3].x);
-    let at = if left(more) >= line.rect.x1 - 0.1 { line.chars.len() } else { line.chars.iter().position(|&i| tp.chars[i].quad.points[3].x > left(more)).unwrap_or(line.chars.len()) };
+    let at =
+        if left(more) >= line.rect.x1 - 0.1 { line.chars.len() } else { line.chars.iter().position(|&i| tp.chars[i].quad.points[3].x > left(more)).unwrap_or(line.chars.len()) };
     // 原来有间隙就补上空格；空格取自别处，只用来断词，不参与高亮。
     line.chars.splice(at..at, more.chars.iter().copied());
     line.rect = line.rect.union(&more.rect);
@@ -242,7 +261,9 @@ fn lines(tp: &TextPage, sources: &[&Source]) -> Vec<Line> {
         let line = Line { rect: s.rect, baseline: baseline(tp, &chars), chars };
         // 脚注标记单独成源、行内断开的片段，都并回它们所在的那一行。
         match out.last_mut() {
-            Some(l) if level(&l.rect, &line.rect) > 0.5 && line.rect.x0 - l.rect.x1 < 2.0 * line.rect.height() && l.rect.x0 - line.rect.x1 < 2.0 * line.rect.height() => merge(tp, l, &line),
+            Some(l) if level(&l.rect, &line.rect) > 0.5 && line.rect.x0 - l.rect.x1 < 2.0 * line.rect.height() && l.rect.x0 - line.rect.x1 < 2.0 * line.rect.height() => {
+                merge(tp, l, &line)
+            }
             _ => out.push(line),
         }
     }
@@ -319,29 +340,72 @@ fn rejoin(tp: &TextPage, groups: &mut Vec<Group>, edges: &[usize]) {
         }
     }
     groups.retain(|g| !g.lines.is_empty());
+    // 段落末行因为几乎全是公式被单独成块（“and W ∈ R”）：紧贴上一块、左边对齐、小写开头，就接回去。
+    let mut i = 1;
+    while i < groups.len() {
+        let (a, b) = (&groups[i - 1], &groups[i]);
+        let joins = a.kind == Kind::Body && b.kind == Kind::Body && {
+            let (up, down) = (&a.lines[a.lines.len() - 1], &b.lines[0]);
+            let em = body_size(tp, &up.chars);
+            let step = down.baseline - up.baseline;
+            let ended = string(tp, &up.chars).trim_end().ends_with(['.', ':', '?', '!']);
+            (0.6 * em..1.6 * em).contains(&step) && (down.rect.x0 - up.rect.x0).abs() < 0.5 * em && !ended && tp.chars[down.chars[0]].c.is_lowercase()
+        };
+        if joins {
+            let more = groups.remove(i).lines;
+            groups[i - 1].lines.extend(more);
+        } else {
+            i += 1;
+        }
+    }
 }
 
 /// 一个块切成若干段：列表按条目，正文在独立公式处断开。每段是它的各行。
 fn parts(tp: &TextPage, group: &Group, body: f32) -> Vec<Vec<Line>> {
     let mut out: Vec<Vec<Line>> = Vec::new();
     let mut open = false;
-    for l in &group.lines {
-        if formula::display(tp, &l.chars) || formula::pseudocode(tp, &l.chars) {
+    for (i, l) in group.lines.iter().enumerate() {
+        // 段落里恰好全是公式的一行（“and W ∈ R”）紧跟上一行、顶着左边；独立公式则缩进或隔开。
+        let flows = i > 0 && {
+            let up = &group.lines[i - 1];
+            let step = l.baseline - up.baseline;
+            step > 0.0
+                && step < 1.5 * up.rect.height()
+                && l.rect.x0 < up.rect.x0 + 0.5 * l.rect.height()
+                && out.last().is_some_and(|p| p.last().is_some_and(|x| x.baseline == up.baseline))
+        };
+        if (formula::display(tp, &l.chars) && !flows) || formula::pseudocode(tp, &l.chars) {
             open = false;
             continue;
         }
-        // 比正文小一截的字混在正文块里，是插图里的坐标、图例。
-        if matches!(group.kind, Kind::Body | Kind::Item) && body_size(tp, &l.chars) < body * 0.78 {
+        // 整行都比正文小一截的字混在正文块里，是插图里的坐标、图例。看最大的字，上下标多的行不算。
+        let largest = l.chars.iter().map(|&i| tp.chars[i].size).fold(0.0, f32::max);
+        if matches!(group.kind, Kind::Body | Kind::Item) && largest < body * 0.78 {
             continue;
         }
-        if open && !(group.kind == Kind::Item && marker(&string(tp, &l.chars))) {
+        let starts = group.kind == Kind::Item && marker(&string(tp, &l.chars));
+        if open && !starts {
             out.last_mut().expect("一段已开始").push(l.clone());
         } else {
-            out.push(vec![l.clone()]);
+            out.push(vec![if starts { unmarked(tp, l) } else { l.clone() }]);
             open = true;
         }
     }
     out
+}
+
+/// 去掉行首的列表标记：它留在原处不动，译文从正文的左边开始排。
+fn unmarked(tp: &TextPage, l: &Line) -> Line {
+    let gap = |i: &usize| tp.chars[*i].c.is_whitespace();
+    let skip = l.chars.iter().position(|i| !gap(i)).unwrap_or(0);
+    let end = l.chars[skip..].iter().position(gap).map_or(0, |n| skip + n);
+    let body = l.chars[end..].iter().position(|i| !gap(i)).map_or(0, |n| end + n);
+    if end == 0 || body == 0 {
+        return l.clone();
+    }
+    let chars = l.chars[body..].to_vec();
+    let x0 = tp.chars[chars[0]].quad.bbox().x0;
+    Line { rect: Rect::new(x0, l.rect.y0, l.rect.x1, l.rect.y1), baseline: l.baseline, chars }
 }
 
 /// 行首是列表标记：项目符号、`1.`、`(a)`、`[3]`。
@@ -352,7 +416,10 @@ fn marker(line: &str) -> bool {
         return true;
     }
     let core = first.trim_start_matches(['(', '[']).trim_end_matches(['.', ')', ']', ':']);
-    core.len() < first.len() && !core.is_empty() && core.len() <= 3 && (core.chars().all(|c| c.is_ascii_digit()) || core.chars().all(|c| "ivxlc".contains(c)) || core.chars().count() == 1)
+    core.len() < first.len()
+        && !core.is_empty()
+        && core.len() <= 3
+        && (core.chars().all(|c| c.is_ascii_digit()) || core.chars().all(|c| "ivxlc".contains(c)) || core.chars().count() == 1)
 }
 
 /// 一段里的一个元素：普通字符，或一处公式。
@@ -460,7 +527,11 @@ fn broken(tp: &TextPage, line: &Line, next: &Line) -> Option<Break> {
     }
     let whole: Vec<char> = head.into_iter().rev().chain(['-']).chain(tail).flat_map(char::to_lowercase).collect();
     // 只认同一行里的写法，否则会把断词处自己当成证据。
-    let seen = tp.chars.windows(whole.len()).enumerate().any(|(k, w)| w.iter().zip(&whole).all(|(a, b)| a.c.to_ascii_lowercase() == *b) && tp.line_of(k) == tp.line_of(k + whole.len() - 1));
+    let seen = tp
+        .chars
+        .windows(whole.len())
+        .enumerate()
+        .any(|(k, w)| w.iter().zip(&whole).all(|(a, b)| a.c.to_ascii_lowercase() == *b) && tp.line_of(k) == tp.line_of(k + whole.len() - 1));
     Some(if seen { Break::Compound } else { Break::Joined(at) })
 }
 
@@ -512,7 +583,10 @@ fn bold_name(name: &str) -> bool {
 
 fn sans_name(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    ["sans", "helvet", "arial", "cmss", "calibri", "verdana", "gothic", "segoe", "roboto", "tahoma", "univers", "frutiger", "myriad", "futura", "lato", "inter"].iter().any(|w| n.contains(w)) && !n.contains("cmssi")
+    ["sans", "helvet", "arial", "cmss", "calibri", "verdana", "gothic", "segoe", "roboto", "tahoma", "univers", "frutiger", "myriad", "futura", "lato", "inter"]
+        .iter()
+        .any(|w| n.contains(w))
+        && !n.contains("cmssi")
 }
 
 fn align(kind: Kind, lines: &[Line], rect: Rect, size: f32, page_width: f32) -> Align {
@@ -536,8 +610,8 @@ fn align(kind: Kind, lines: &[Line], rect: Rect, size: f32, page_width: f32) -> 
 
 /// 句号后面不断句的缩写。
 const ABBREVIATIONS: [&str; 42] = [
-    "e.g", "i.e", "etc", "vs", "cf", "al", "fig", "figs", "eq", "eqs", "eqn", "sec", "secs", "ref", "refs", "tab", "no", "nos", "vol", "ch", "chap", "app", "dr", "mr", "mrs", "ms", "prof", "st", "jr", "inc", "ltd", "co", "dept",
-    "univ", "approx", "resp", "w.r.t", "a.k.a", "viz", "pp", "ed", "eds",
+    "e.g", "i.e", "etc", "vs", "cf", "al", "fig", "figs", "eq", "eqs", "eqn", "sec", "secs", "ref", "refs", "tab", "no", "nos", "vol", "ch", "chap", "app", "dr", "mr", "mrs",
+    "ms", "prof", "st", "jr", "inc", "ltd", "co", "dept", "univ", "approx", "resp", "w.r.t", "a.k.a", "viz", "pp", "ed", "eds",
 ];
 
 /// `whole`：不断句（标题里的 “1. Introduction”）。

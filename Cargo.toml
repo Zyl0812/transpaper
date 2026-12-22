@@ -7,11 +7,10 @@ exclude = ["vendor"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100.1"
-license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 # Darkline 内核（子模块，固定提交，不打补丁）。
-reader-core = { path = "vendor/darkline/crates/core", features = ["system-fonts", "store", "serde", "threads"] }
+reader-core = { path = "vendor/darkline/crates/core", features = ["system-fonts", "store", "serde", "threads", "ocr"] }
 reader-export = { path = "vendor/darkline/crates/export" }
 reader-ops = { path = "vendor/darkline/crates/ops", default-features = false, features = ["threads", "system-fonts"] }
 hayro-interpret = { version = "0.9", default-features = false, features = ["embed-fonts", "embed-cmaps"] }

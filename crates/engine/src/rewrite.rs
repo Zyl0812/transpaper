@@ -103,7 +103,12 @@ impl Walk<'_, '_> {
                 "Tr" => st.tr = n(0) as i64,
                 "gs" => {
                     // 图形状态字典也能设置字体。
-                    let dict = self.d.dget(res, b"ExtGState").and_then(|o| o.as_dict().cloned()).and_then(|g| self.d.dget(&g, op.operands.first()?.as_name()?)).and_then(|o| o.as_dict().cloned());
+                    let dict = self
+                        .d
+                        .dget(res, b"ExtGState")
+                        .and_then(|o| o.as_dict().cloned())
+                        .and_then(|g| self.d.dget(&g, op.operands.first()?.as_name()?))
+                        .and_then(|o| o.as_dict().cloned());
                     if let Some(f) = dict.and_then(|g| self.d.dget(&g, b"Font")).and_then(|o| o.as_array().and_then(|a| a.first().cloned())) {
                         st.font = Some(f);
                     }

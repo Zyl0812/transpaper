@@ -39,13 +39,33 @@ pub fn page(doc: &Document, page: &Page, blocks: Vec<Block>) -> Option<Composed>
     let (runs, to_page) = glyphs::collect(doc, page.page)?;
     let mut d = edit::open_engine(doc.engine_file()?, None, None).ok()?;
     let plan = Plan::new(page, &blocks, &runs);
-    let new = rewrite::page(&mut d, page.page, to_page, &Hide { runs: &runs, glyphs: &plan.hidden, rules: &plan.rules })?;
+    let mut new = rewrite::page(&mut d, page.page, to_page, &Hide { runs: &runs, glyphs: &plan.hidden, rules: &plan.rules })?;
     let pid = d.page(page.page).ok()?;
     let mut pd = d.get_dict(pid)?;
 
+    let covers = if page.picture { covers(doc, page, &blocks) } else { Vec::new() };
+    // 扫描页的公式没有字形可搬，把原页当作一张图，剪下公式那一块贴到新位置。
+    let whole = page.picture.then(|| {
+        let mut form = Dict::new();
+        form.set("Type", Obj::name(b"XObject"));
+        form.set("Subtype", Obj::name(b"Form"));
+        form.set("BBox", Obj::Array([-1e5, -1e5, 1e5, 1e5].map(Obj::Real).to_vec()));
+        form.set("Resources", Obj::Dict(new.resources.clone()));
+        d.add(Obj::Stream(Box::new(StreamObj { dict: form, data: Data::Bytes(new.content.clone().into()) })))
+    });
+    if let Some(form) = whole {
+        let mut x = d.dget(&new.resources, b"XObject").and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+        x.set("BtPage", Obj::Ref(form));
+        new.resources.set("XObject", Obj::Dict(x));
+    }
     let mut canvas = Canvas { d: &mut d, resources: new.resources, names: HashMap::new(), out: String::new(), from_page: to_page.inverse() };
-    for (b, moved) in blocks.iter().zip(&plan.formulas) {
-        canvas.block(&page.units[b.unit], b, moved, &Drawn { runs: &runs, fonts: &new.fonts, rules: &new.rules }, plan.colors[b.unit]);
+    for c in &covers {
+        let (r, ground) = (canvas.from_page.transform_rect_bbox(c.rect), c.paper);
+        let _ = writeln!(canvas.out, "q {:.4} {:.4} {:.4} rg {:.3} {:.3} {:.3} {:.3} re f Q", ground[0], ground[1], ground[2], r.x0, r.y0, r.width(), r.height());
+    }
+    for (n, (b, moved)) in blocks.iter().zip(&plan.formulas).enumerate() {
+        let color = covers.iter().find(|c| c.block == n).map_or(plan.colors[b.unit], |c| c.ink);
+        canvas.block(&page.units[b.unit], b, moved, &Drawn { runs: &runs, fonts: &new.fonts, rules: &new.rules, whole: whole.is_some() }, color);
     }
     let (tail, resources) = (canvas.out, canvas.resources);
     let mut content = b"q\n".to_vec();
@@ -60,6 +80,45 @@ pub fn page(doc: &Document, page: &Page, blocks: Vec<Block>) -> Option<Composed>
     let shown = doc.with_overlay(d.overlay().ok()?).ok()?;
     let glyphs = text(page, &blocks, &plan);
     Some(Composed { doc: shown, glyphs, blocks, missed: new.missed })
+}
+
+/// 扫描页上盖住一行原文的色块。
+struct Cover {
+    block: usize,
+    rect: Rect2,
+    paper: [f32; 3],
+    /// 那里原来的字色，译文沿用。
+    ink: [f32; 3],
+}
+
+/// 逐行取色：泛黄的纸、灰底的标题栏，盖上去都不留明显的补丁。
+fn covers(doc: &Document, page: &Page, blocks: &[Block]) -> Vec<Cover> {
+    let scale = 2.0f32;
+    let Ok(bitmap) = doc.render(&reader_core::RenderRequest::page(page.page, scale), &reader_core::CancelToken::new()) else { return Vec::new() };
+    let mut out = Vec::new();
+    for (n, b) in blocks.iter().enumerate() {
+        for l in &page.units[b.unit].lines {
+            let r = l.rect.inflate(1.5, 2.0);
+            let clamp = |v: f32, max: u32| ((v * scale).max(0.0) as u32).min(max);
+            let (x0, x1, y0, y1) = (clamp(r.x0, bitmap.width), clamp(r.x1, bitmap.width), clamp(r.y0, bitmap.height), clamp(r.y1, bitmap.height));
+            let mut pixels: Vec<[u8; 3]> =
+                (y0..y1).flat_map(|y| (x0..x1).map(move |x| (y * bitmap.width + x) as usize * 4)).map(|i| [bitmap.data[i], bitmap.data[i + 1], bitmap.data[i + 2]]).collect();
+            if pixels.is_empty() {
+                continue;
+            }
+            // 一行字里纸总比墨多：按亮度排序，取偏亮处为纸色，最暗的百分之一为墨色。反白的标题反之。
+            pixels.sort_by_key(|p| p.iter().map(|c| u32::from(*c)).sum::<u32>());
+            let at = |f: f32| pixels[((pixels.len() - 1) as f32 * f) as usize].map(|c| f32::from(c) / 255.0);
+            let (dark, light) = (at(0.01), at(0.99));
+            // 纸色取一段的平均，单个像素会带上扫描噪点的偏色。
+            let span = &pixels[pixels.len() / 2..(pixels.len() * 4 / 5).max(pixels.len() / 2 + 1)];
+            let middle = [0, 1, 2].map(|c| span.iter().map(|p| f32::from(p[c])).sum::<f32>() / span.len() as f32 / 255.0);
+            let sum = |c: [f32; 3]| c.iter().sum::<f32>();
+            let ink = if sum(middle) - sum(dark) >= sum(light) - sum(middle) { dark } else { light };
+            out.push(Cover { block: n, rect: Rect2::new(f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)), paper: middle, ink });
+        }
+    }
+    out
 }
 
 /// 哪些原文字形要隐藏，哪些公式字形要搬到译文里。
@@ -117,7 +176,9 @@ impl Plan {
                     }
                     blocks.iter().enumerate().find_map(|(n, b)| {
                         let u = &page.units[b.unit];
-                        let inside = |r: &reader_core::Rect, pad: f64| at.x >= f64::from(r.x0) - pad && at.x <= f64::from(r.x1) + pad && at.y >= f64::from(r.y0) - pad && at.y <= f64::from(r.y1) + pad;
+                        let inside = |r: &reader_core::Rect, pad: f64| {
+                            at.x >= f64::from(r.x0) - pad && at.x <= f64::from(r.x1) + pad && at.y >= f64::from(r.y0) - pad && at.y <= f64::from(r.y1) + pad
+                        };
                         if let Some(k) = u.formulas.iter().position(|f| inside(&f.rect, 0.5)) {
                             return Some(n * 4096 + k + 1);
                         }
@@ -175,6 +236,8 @@ struct Drawn<'a> {
     runs: &'a [Run],
     fonts: &'a [Option<Obj>],
     rules: &'a [Rect2],
+    /// 整页是一张图：公式从 `/BtPage` 剪。
+    whole: bool,
 }
 
 /// 往页面末尾追加的内容。
@@ -250,9 +313,16 @@ impl Canvas<'_> {
 
     /// 用原字体、原字符码在新位置重画一处公式。
     fn formula(&mut self, u: &Unit, k: usize, p: &Placed, scale: f32, glyphs: &[(usize, usize)], drawn: &Drawn<'_>) {
-        let Drawn { runs, fonts, rules } = *drawn;
+        let Drawn { runs, fonts, rules, whole } = *drawn;
         let f = &u.formulas[k];
         let shift = formula_at(f, p, scale);
+        if whole {
+            let r = Rect2::new(f64::from(f.rect.x0) - 0.5, f64::from(f.rect.y0) - 0.5, f64::from(f.rect.x1) + 0.5, f64::from(f.rect.y1) + 0.5);
+            let r = (self.from_page * shift).transform_rect_bbox(r);
+            let [a, b, c, d, e, g] = (self.from_page * shift * self.from_page.inverse()).as_coeffs();
+            let _ = writeln!(self.out, "q {:.3} {:.3} {:.3} {:.3} re W n {a:.5} {b:.5} {c:.5} {d:.5} {e:.3} {g:.3} cm /BtPage Do Q", r.x0, r.y0, r.width(), r.height());
+            return;
+        }
         // 分数线、根号横线。
         for r in rules {
             // 整条线都在公式的宽度之内才是它的；上一行的分数线会挨得很近，但左右对不上。
@@ -386,7 +456,10 @@ fn links(d: &EditDoc, pd: &mut Dict, to_page: Affine, blocks: &[Block], page: &P
             if a.name(b"Subtype") != Some(b"Link") {
                 return true;
             }
-            let Some(r) = d.dget(&a, b"Rect").and_then(|o| o.as_array().map(|v| v.iter().filter_map(|x| d.resolve(x).as_f64()).collect::<Vec<_>>())).filter(|v| v.len() == 4) else { return true };
+            let Some(r) = d.dget(&a, b"Rect").and_then(|o| o.as_array().map(|v| v.iter().filter_map(|x| d.resolve(x).as_f64()).collect::<Vec<_>>())).filter(|v| v.len() == 4)
+            else {
+                return true;
+            };
             let c = to_page * Point::new((r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5);
             let c = reader_core::Point { x: c.x as f32, y: c.y as f32 };
             !blocks.iter().any(|b| page.units[b.unit].lines.iter().any(|l| l.rect.inflate(1.0, 1.0).contains(c)))
@@ -408,10 +481,12 @@ fn text(page: &Page, blocks: &[Block], plan: &Plan) -> Vec<RawGlyph> {
                     let t = formula_at(f, p, b.set.formula_scale);
                     for &i in &f.chars {
                         let c = &page.text.chars[i];
-                        let quad = Quad { points: c.quad.points.map(|q| {
-                            let q = t * Point::new(f64::from(q.x), f64::from(q.y));
-                            reader_core::Point { x: q.x as f32, y: q.y as f32 }
-                        }) };
+                        let quad = Quad {
+                            points: c.quad.points.map(|q| {
+                                let q = t * Point::new(f64::from(q.x), f64::from(q.y));
+                                reader_core::Point { x: q.x as f32, y: q.y as f32 }
+                            }),
+                        };
                         out.push(RawGlyph { text: c.c.to_string(), quad, size: c.size * b.set.formula_scale, ..Default::default() });
                     }
                 }

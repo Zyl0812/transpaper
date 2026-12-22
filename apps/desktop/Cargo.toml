@@ -1,9 +1,9 @@
 [package]
 name = "bilingual-desktop"
 version.workspace = true
+publish = false
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
 description = "双栏对照阅读器（Windows）。"
 
 [dependencies]
@@ -13,6 +13,7 @@ gpui-kit = "1.1"
 image = { version = "0.25", default-features = false }
 smallvec = "1"
 async-channel = "2"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
@@ -20,6 +21,6 @@ tracing.workspace = true
 [dev-dependencies]
 gpui-kit = { version = "1.1", features = ["test-support"] }
 
-# DPAPI：API 密钥按当前用户加密后落盘（config.rs）。
+# DPAPI 加密密钥（config.rs）、单实例管道（inbox.rs）、协议登记（link.rs）。
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Registry"] }

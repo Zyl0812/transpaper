@@ -147,7 +147,15 @@ fn atoms(u: &Unit, targets: &[Target], size: f32) -> Vec<Atom> {
             {
                 let w = f.rect.width() * scale;
                 let gap = if prev.is_some_and(|c| !c.is_whitespace() && !no_line_end(c)) { 0.12 * size } else { 0.0 };
-                out.push(Atom { items: vec![(Ink::Formula(k), t, i, w)], width: w, break_before: prev.is_none_or(|c| !no_line_end(c)), space: false, gap, up: (f.baseline - f.rect.y0) * scale, down: (f.rect.y1 - f.baseline) * scale });
+                out.push(Atom {
+                    items: vec![(Ink::Formula(k), t, i, w)],
+                    width: w,
+                    break_before: prev.is_none_or(|c| !no_line_end(c)),
+                    space: false,
+                    gap,
+                    up: (f.baseline - f.rect.y0) * scale,
+                    down: (f.rect.y1 - f.baseline) * scale,
+                });
                 prev = Some('x');
                 i += len;
                 continue;
@@ -169,7 +177,13 @@ fn atoms(u: &Unit, targets: &[Target], size: f32) -> Vec<Atom> {
             // 一个西文词是一个单元，在连字符后可断；中文每字一个单元。
             let mut end = i + 1;
             if f == Face::Latin {
-                while end < chars.len() && chars[end] != ' ' && face(chars[end]) == Face::Latin && placeholder(&chars[end..]).is_none() && !(matches!(chars[end - 1], '-' | '/' | '–') && end - i > 2) && end - i < 40 {
+                while end < chars.len()
+                    && chars[end] != ' '
+                    && face(chars[end]) == Face::Latin
+                    && placeholder(&chars[end..]).is_none()
+                    && !(matches!(chars[end - 1], '-' | '/' | '–') && end - i > 2)
+                    && end - i < 40
+                {
                     end += 1;
                 }
             }
@@ -186,7 +200,15 @@ fn atoms(u: &Unit, targets: &[Target], size: f32) -> Vec<Atom> {
             };
             // 中西文之间留四分之一空，标点旁边不留。
             let mixed = prev.is_some_and(|p| p != ' ' && (face(p) == Face::Han) != (f == Face::Han) && !punct(p) && !punct(c));
-            out.push(Atom { width: items.iter().map(|i| i.3).sum(), items, break_before, space: false, gap: if mixed { 0.2 * size } else { 0.0 }, up: 0.8 * size, down: 0.2 * size });
+            out.push(Atom {
+                width: items.iter().map(|i| i.3).sum(),
+                items,
+                break_before,
+                space: false,
+                gap: if mixed { 0.2 * size } else { 0.0 },
+                up: 0.8 * size,
+                down: 0.2 * size,
+            });
             prev = Some(chars[end - 1]);
             i = end;
         }
@@ -219,7 +241,12 @@ fn regions(u: &Unit) -> Vec<Region<'_>> {
         let lines = &u.lines[start..end];
         let indent = if start == 0 { u.indent } else { 0.0 };
         let right = lines.iter().map(|l| l.rect.x1).fold(f32::MIN, f32::max);
-        let left = lines.iter().enumerate().filter(|(i, _)| *i > 0 || indent == 0.0 || lines.len() == 1).map(|(i, l)| l.rect.x0 - if i == 0 { indent } else { 0.0 }).fold(f32::INFINITY, f32::min);
+        let left = lines
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i > 0 || indent == 0.0 || lines.len() == 1)
+            .map(|(i, l)| l.rect.x0 - if i == 0 { indent } else { 0.0 })
+            .fold(f32::INFINITY, f32::min);
         let (a, b) = (lines[0].baseline, lines[lines.len() - 1].baseline);
         let step = if lines.len() > 1 { ((b - a) / (lines.len() - 1) as f32).min(1.6 * u.size) } else { 1.2 * u.size };
         out.push(Region { lines, left, right, indent, height: b - a + step, spare: 0.0 });
@@ -318,7 +345,9 @@ pub fn set(u: &Unit, targets: &[Target]) -> Set {
         // 从最松的行距往下试；都放不下再借下方空白，还不行就缩小字号。
         let steps = 12;
         let leading = |k: usize| LEADING.0 + (LEADING.1 - LEADING.0) * k as f32 / steps as f32;
-        let fits = (0..=steps).find_map(|k| place(u, &regions, &atoms, size, leading(k), false, false)).or_else(|| (steps / 2..=steps).find_map(|k| place(u, &regions, &atoms, size, leading(k), true, false)));
+        let fits = (0..=steps)
+            .find_map(|k| place(u, &regions, &atoms, size, leading(k), false, false))
+            .or_else(|| (steps / 2..=steps).find_map(|k| place(u, &regions, &atoms, size, leading(k), true, false)));
         if let Some(set) = fits {
             return set;
         }
@@ -407,5 +436,7 @@ pub fn widen(units: &mut [Unit]) {
 
 /// 公式在译文里的位置：从原位置平移到这里，并按比例缩放。
 pub fn formula_at(f: &Formula, p: &Placed, scale: f32) -> kurbo::Affine {
-    kurbo::Affine::translate((f64::from(p.x), f64::from(p.baseline))) * kurbo::Affine::scale(f64::from(scale)) * kurbo::Affine::translate((-f64::from(f.rect.x0), -f64::from(f.baseline)))
+    kurbo::Affine::translate((f64::from(p.x), f64::from(p.baseline)))
+        * kurbo::Affine::scale(f64::from(scale))
+        * kurbo::Affine::translate((-f64::from(f.rect.x0), -f64::from(f.baseline)))
 }
