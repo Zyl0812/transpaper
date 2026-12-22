@@ -1,0 +1,19 @@
+[package]
+name = "bilingual-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "双语对照的无界面内核：切分、公式保护、翻译、排版、对齐、缓存。"
+
+[dependencies]
+reader-core.workspace = true
+reader-export.workspace = true
+reader-ops.workspace = true
+hayro-interpret.workspace = true
+kurbo.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+blake3 = { version = "1", default-features = false, features = ["std", "pure"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }

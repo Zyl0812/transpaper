@@ -1,0 +1,5 @@
+# 与 vendor/darkline 的 rust-toolchain.toml 保持一致（Rune 固定的版本）。
+[toolchain]
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]
+targets = ["x86_64-pc-windows-msvc"]

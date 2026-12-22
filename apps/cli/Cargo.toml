@@ -1,0 +1,12 @@
+[package]
+name = "bilingual-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "内核的命令行入口，用于无界面验证。"
+
+[dependencies]
+bilingual-engine = { path = "../../crates/engine" }
+reader-core.workspace = true
+png = "0.18"
