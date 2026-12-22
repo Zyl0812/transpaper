@@ -129,7 +129,9 @@ fn references(doc: &Document, cancel: &CancelToken) -> Option<(usize, f32)> {
 pub fn page(doc: &Document, page: usize, survey: &Survey, cancel: &CancelToken) -> Result<Page> {
     let (text, content) = doc.styled_page(page)?;
     let flow = flow(doc, &[page], &survey.pass, cancel)?;
+    let tables = tables(&text, &content);
     let mut groups: Vec<Group> = Vec::new();
+    let mut loose: Vec<Line> = Vec::new();
     // 每个块占的范围，用来算译文可以向下借多少空白。
     let mut boxes: Vec<Rect> = Vec::new();
     // 首页标题与摘要之间是作者和单位：人名和邮箱翻了反而有害，整块保留。
@@ -146,15 +148,29 @@ pub fn page(doc: &Document, page: usize, survey: &Survey, cancel: &CancelToken) 
             Block::Caption(_) => Kind::Caption,
             Block::Footnote { .. } => Kind::Footnote,
             Block::List { .. } => Kind::Item,
+            Block::Table { .. } => {
+                // 表格块有时把上方标题的后几行也圈了进去：在横线范围之外的先记下，稍后看能不能接回标题。
+                if tables.iter().any(|t| t.intersects(&rect)) {
+                    loose.extend(lines(&text, &sources).into_iter().filter(|l| !tables.iter().any(|t| t.contains(l.rect.center()))));
+                }
+                continue;
+            }
             _ => continue,
         };
         if kind != Kind::Heading && abstract_at.is_some_and(|y| rect.y1 <= y + 1.0) {
             continue;
         }
         let reference = kind != Kind::Heading && survey.references.is_some_and(|(p, y)| page > p || (page == p && (rect.y0 > y || rect.x0 > text.size.w * 0.45)));
-        groups.push(Group { kind, reference, lines: lines(&text, &sources) });
+        let mut lines = lines(&text, &sources);
+        if !matches!(kind, Kind::Caption | Kind::Footnote) {
+            lines.retain(|l| !tables.iter().any(|t| t.contains(l.rect.center())));
+        }
+        if !lines.is_empty() {
+            groups.push(Group { kind, reference, lines });
+        }
     }
     let edges: Vec<usize> = flow.left_out.iter().filter(|s| s.page == page).flat_map(|s| s.chars.clone()).collect();
+    reclaim(&text, &mut groups, loose);
     rejoin(&text, &mut groups, &edges);
     let mut units = Vec::new();
     for g in &groups {
@@ -193,6 +209,38 @@ pub fn page(doc: &Document, page: usize, survey: &Survey, cancel: &CancelToken) 
         }
     }
     Ok(Page { page, text, content, units, picture })
+}
+
+/// 版面分析漏掉的三线表：三条以上左右对齐的横线叠在一起，中间不夹成段的正文。
+fn tables(tp: &TextPage, content: &PageContent) -> Vec<Rect> {
+    let mut rules: Vec<Rect> = content.rules.iter().copied().filter(|r| r.width() > 40.0 && r.height() < 3.0).collect();
+    rules.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+    // 连着两行以上又宽又长的句子是正文：页眉线、算法框的线和真正的表格因此不会被串到一起。
+    let prose = |a: &Rect, b: &Rect| {
+        let wide = |l: &&reader_core::TextLine| {
+            let c = l.bbox.center();
+            c.y > a.y0
+                && c.y < b.y0
+                && c.x > a.x0
+                && c.x < a.x1
+                && l.bbox.width() > 0.8 * a.width()
+                && l.words.len() >= 7
+                && tp.text_range(l.chars.clone()).chars().filter(|c| c.is_alphabetic()).count() * 10 > l.chars.len() * 6
+        };
+        tp.lines.iter().filter(wide).count() >= 2
+    };
+    let mut runs: Vec<Vec<Rect>> = Vec::new();
+    for r in rules {
+        let home = runs.iter_mut().find(|run| {
+            let last = &run[run.len() - 1];
+            (last.x0 - r.x0).abs() < 2.0 && (last.x1 - r.x1).abs() < 2.0 && !prose(last, &r)
+        });
+        match home {
+            Some(run) => run.push(r),
+            None => runs.push(vec![r]),
+        }
+    }
+    runs.into_iter().filter(|run| run.len() >= 3).filter_map(|run| run.into_iter().reduce(|a, r| a.union(&r))).collect()
 }
 
 /// `reader-export` 的一个块，换成我们的行。
@@ -268,6 +316,28 @@ fn lines(tp: &TextPage, sources: &[&Source]) -> Vec<Line> {
         }
     }
     out
+}
+
+/// 把散落的行接回它紧跟着的那一段：同一行的后半截，或正下方的下一行。接不上的不要（是表格内容）。
+fn reclaim(tp: &TextPage, groups: &mut [Group], loose: Vec<Line>) {
+    for line in loose {
+        let em = body_size(tp, &line.chars);
+        for g in groups.iter_mut().filter(|g| g.kind != Kind::Heading) {
+            let left = g.lines[0].rect.x0;
+            let last = g.lines.last_mut().expect("块至少有一行");
+            if (body_size(tp, &last.chars) - em).abs() > 0.5 {
+                continue;
+            }
+            if level(&last.rect, &line.rect) > 0.6 && (0.0..0.7 * em).contains(&(line.rect.x0 - last.rect.x1)) {
+                merge(tp, last, &line);
+                break;
+            }
+            if (0.6 * em..1.6 * em).contains(&(line.baseline - last.baseline)) && (line.rect.x0 - left).abs() < em {
+                g.lines.push(line);
+                break;
+            }
+        }
+    }
 }
 
 /// 修正块的划分：被根号、分式隔开的半行并回原行；落进正文块的脚注续行还给脚注。
