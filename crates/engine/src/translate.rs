@@ -139,6 +139,28 @@ fn marks<'a>(texts: impl Iterator<Item = &'a str>) -> Vec<usize> {
     out
 }
 
+/// 原句有句末标点而译文没有时补上：模型常把段首小标题（“Shortcut Connections.”）当标题译，
+/// 不加句号就会和后一句连成一片。
+pub fn punctuate(u: &Unit, targets: &mut [Target]) {
+    if u.kind == Kind::Heading {
+        return;
+    }
+    for t in targets {
+        let Some(end) = t.from.last().and_then(|&k| u.sentences.get(k)).and_then(|s| s.text.trim_end_matches(['"', '\'', '”', '’', ')', ']']).chars().last()) else { continue };
+        let mark = match end {
+            '.' => '。',
+            '?' => '？',
+            '!' => '！',
+            ':' => '：',
+            _ => continue,
+        };
+        let body = t.text.trim_end();
+        if !body.trim_end_matches(['”', '’', '）', ')', '」', '"']).ends_with(['。', '？', '！', '：', '；', '…', '.', '?', '!', ':']) {
+            t.text = format!("{body}{mark}");
+        }
+    }
+}
+
 /// 重试后公式仍对不上：去掉多余的，漏掉的补在它所属句子的句末标点前。公式不会丢，位置可能不理想。
 pub fn mend(u: &Unit, targets: &mut [Target]) {
     let mut seen = vec![false; u.formulas.len()];

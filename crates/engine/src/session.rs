@@ -379,6 +379,9 @@ impl Inner {
 
     /// 用目前已有的译文重排这一页。
     fn show(&self, epoch: u64, n: usize, page: &Arc<Page>, targets: &[Option<Vec<Target>>]) {
+        // 显示时再补标点，缓存里存的始终是模型的原话。
+        let mut targets = targets.to_vec();
+        targets.iter_mut().zip(&page.units).for_each(|(t, u)| translate::punctuate(u, t.as_deref_mut().unwrap_or_default()));
         let blocks: Vec<Block> =
             targets.iter().enumerate().filter_map(|(unit, t)| t.as_ref().map(|t| Block { unit, targets: t.clone(), set: typeset::set(&page.units[unit], t) })).collect();
         if blocks.is_empty() || self.epoch.load(Ordering::Acquire) != epoch {

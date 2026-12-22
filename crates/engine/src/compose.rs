@@ -6,7 +6,7 @@
 use crate::glyphs::{self, Run};
 use crate::rewrite::{self, Hide};
 use crate::segment::{Page, Unit};
-use crate::typeset::{Face, Ink, Placed, Set, Target, formula_at, latin_font};
+use crate::typeset::{Face, Ink, Placed, Set, Target, formula_at, is_bold, latin_font};
 use kurbo::{Affine, Point};
 use reader_core::{Document, Quad, RawGlyph, Rect};
 use reader_ops::edit::{self, write_standard_font};
@@ -254,27 +254,8 @@ impl Canvas<'_> {
     fn block(&mut self, u: &Unit, b: &Block, moved: &[Vec<(usize, usize)>], drawn: &Drawn<'_>, color: [f32; 3]) {
         let size = f64::from(b.set.size);
         let _ = writeln!(self.out, "q {:.4} {:.4} {:.4} rg", color[0], color[1], color[2]);
-        let latin = latin_font(u);
-        let latin = {
-            let key = latin.name().to_string();
-            match self.names.get(&key) {
-                Some(n) => n.clone(),
-                None => {
-                    let r = write_standard_font(self.d, latin);
-                    self.font(key, Obj::Ref(r))
-                }
-            }
-        };
-        let han = {
-            let key = format!("han-{}-{}", u.serif, u.bold);
-            match self.names.get(&key) {
-                Some(n) => n.clone(),
-                None => {
-                    let r = han_font(self.d, u.serif, u.bold);
-                    self.font(key, Obj::Ref(r))
-                }
-            }
-        };
+        // 每句译文的西文、中文字体名；段首小标题单独用粗体。
+        let faces: Vec<[String; 2]> = b.targets.iter().map(|t| [self.latin(u.serif, is_bold(u, t)), self.han(u.serif, is_bold(u, t))]).collect();
         self.out.push_str("BT\n");
         let mut font = "";
         for p in &b.set.placed {
@@ -282,7 +263,7 @@ impl Canvas<'_> {
             if c == ' ' {
                 continue;
             }
-            let name = if face == Face::Han { &han } else { &latin };
+            let name = &faces[p.target][usize::from(face == Face::Han)];
             if font != name {
                 let _ = writeln!(self.out, "/{name} 1 Tf");
                 font = name;
@@ -309,6 +290,24 @@ impl Canvas<'_> {
             self.formula(u, k, p, b.set.formula_scale, &moved[k], drawn);
         }
         self.out.push_str("Q\n");
+    }
+
+    fn latin(&mut self, serif: bool, bold: bool) -> String {
+        let font = latin_font(serif, bold);
+        if let Some(n) = self.names.get(font.name()) {
+            return n.clone();
+        }
+        let r = write_standard_font(self.d, font);
+        self.font(font.name().to_string(), Obj::Ref(r))
+    }
+
+    fn han(&mut self, serif: bool, bold: bool) -> String {
+        let key = format!("han-{serif}-{bold}");
+        if let Some(n) = self.names.get(&key) {
+            return n.clone();
+        }
+        let r = han_font(self.d, serif, bold);
+        self.font(key, Obj::Ref(r))
     }
 
     /// 用原字体、原字符码在新位置重画一处公式。
@@ -435,6 +434,10 @@ fn win_ansi(c: char) -> u8 {
         'Š' => 0x8a,
         'Œ' => 0x8c,
         'Ž' => 0x8e,
+        '‘' => 0x91,
+        '’' => 0x92,
+        '“' => 0x93,
+        '”' => 0x94,
         '•' => 0x95,
         '–' => 0x96,
         '™' => 0x99,

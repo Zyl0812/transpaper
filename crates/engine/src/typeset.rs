@@ -71,13 +71,20 @@ struct Atom {
     space: bool,
     /// 与前一个单元之间补的中西文间隙（字号的倍数，已乘字号）。
     gap: f32,
+    /// 与前一个单元本是一个词（网址、连字符处断开的），两端对齐时不能拉开。
+    tight: bool,
     /// 在基线上方、下方伸出多少（公式可能高过文字）。
     up: f32,
     down: f32,
 }
 
-pub fn latin_font(u: &Unit) -> StandardFont {
-    match (u.serif, u.bold) {
+/// 这句译文要不要粗体：整段粗，或它对应的原句是段首的粗体小标题。
+pub fn is_bold(u: &Unit, t: &Target) -> bool {
+    u.bold || (!t.from.is_empty() && t.from.iter().all(|&k| u.sentences.get(k).is_some_and(|s| s.bold)))
+}
+
+pub fn latin_font(serif: bool, bold: bool) -> StandardFont {
+    match (serif, bold) {
         (true, false) => StandardFont::TimesRoman,
         (true, true) => StandardFont::TimesBold,
         (false, false) => StandardFont::Helvetica,
@@ -96,6 +103,8 @@ fn latin_width(font: StandardFont, c: char) -> f32 {
 fn face(c: char) -> Face {
     match c {
         ' '..='~' | '\u{a1}'..='\u{ff}' if !matches!(c, '×' | '·' | '÷' | '±' | '°' | '§' | '¨') => Face::Latin,
+        // 弯引号在中文字体里挤在格子一边，占满一格会离文字很远；用西文字体的窄引号。
+        '‘' | '’' | '“' | '”' => Face::Latin,
         'Œ' | 'œ' | 'Š' | 'š' | 'Ž' | 'ž' | 'Ÿ' | 'ƒ' | '€' | '™' | '•' | '–' => Face::Latin,
         _ => Face::Han,
     }
@@ -117,6 +126,7 @@ fn tidy(text: &str) -> String {
             '\u{a0}' | '\u{2002}'..='\u{200a}' | '\t' | '\n' | '\r' => out.push(' '),
             '\u{200b}' | '\u{feff}' | '\u{ad}' => {}
             '\u{2010}' | '\u{2011}' | '\u{2212}' => out.push('-'),
+            '／' => out.push('/'),
             c => out.push(c),
         }
     }
@@ -134,12 +144,14 @@ pub fn placeholder(rest: &[char]) -> Option<(usize, usize)> {
 }
 
 fn atoms(u: &Unit, targets: &[Target], size: f32) -> Vec<Atom> {
-    let font = latin_font(u);
     let scale = size / u.size;
     let mut out: Vec<Atom> = Vec::new();
     let mut prev: Option<char> = None;
     for (t, target) in targets.iter().enumerate() {
         let chars: Vec<char> = tidy(&target.text).chars().collect();
+        let font = latin_font(u.serif, is_bold(u, target));
+        // 模型在中西文之间留了空格（“1. 引言”“网络 [41] 深”）：照留一点间隙。
+        let mut spaced = false;
         let mut i = 0;
         while i < chars.len() {
             if let Some((k, len)) = placeholder(&chars[i..])
@@ -153,10 +165,12 @@ fn atoms(u: &Unit, targets: &[Target], size: f32) -> Vec<Atom> {
                     break_before: prev.is_none_or(|c| !no_line_end(c)),
                     space: false,
                     gap,
+                    tight: false,
                     up: (f.baseline - f.rect.y0) * scale,
                     down: (f.rect.y1 - f.baseline) * scale,
                 });
                 prev = Some('x');
+                spaced = false;
                 i += len;
                 continue;
             }
@@ -167,9 +181,10 @@ fn atoms(u: &Unit, targets: &[Target], size: f32) -> Vec<Atom> {
                 let han = |c: Option<char>| c.is_some_and(|c| face(c) == Face::Han);
                 if !(han(prev) || han(next)) && prev.is_some() {
                     let w = 0.25 * size;
-                    out.push(Atom { items: vec![(Ink::Char(' ', Face::Latin), t, i, w)], width: w, break_before: true, space: true, gap: 0.0, up: 0.0, down: 0.0 });
+                    out.push(Atom { items: vec![(Ink::Char(' ', Face::Latin), t, i, w)], width: w, break_before: true, space: true, gap: 0.0, tight: false, up: 0.0, down: 0.0 });
                     prev = Some(' ');
                 }
+                spaced = true;
                 i += 1;
                 continue;
             }
@@ -198,14 +213,24 @@ fn atoms(u: &Unit, targets: &[Target], size: f32) -> Vec<Atom> {
                 None => false,
                 Some(p) => !no_line_start(c) && !no_line_end(p) && (f == Face::Han || face(p) == Face::Han || p == ' ' || matches!(p, '-' | '/' | '–')),
             };
-            // 中西文之间留四分之一空，标点旁边不留。
-            let mixed = prev.is_some_and(|p| p != ' ' && (face(p) == Face::Han) != (f == Face::Han) && !punct(p) && !punct(c));
+            // 中文和西文字母、数字之间留五分之一空；中文标点旁边、斜杠和引号旁边不留。
+            let mixed = prev.is_some_and(|p| {
+                let (han, latin) = if f == Face::Han { (c, p) } else { (p, c) };
+                p != ' '
+                    && face(han) == Face::Han
+                    && face(latin) == Face::Latin
+                    && !punct(han)
+                    && (latin.is_alphanumeric() || latin == '%' || (spaced && !matches!(latin, '“' | '”' | '‘' | '’')))
+            });
+            let tight = f == Face::Latin && prev.is_some_and(|p| p != ' ' && face(p) == Face::Latin);
+            spaced = false;
             out.push(Atom {
                 width: items.iter().map(|i| i.3).sum(),
                 items,
                 break_before,
                 space: false,
                 gap: if mixed { 0.2 * size } else { 0.0 },
+                tight,
                 up: 0.8 * size,
                 down: 0.2 * size,
             });
@@ -389,15 +414,15 @@ fn place(u: &Unit, regions: &[Region<'_>], atoms: &[Atom], size: f32, leading: f
         let y = r.lines[0].baseline + used + lift - 0.82 * (u.size - size);
         let slack = right - left - line.width;
         let whole = next < atoms.len();
-        let gaps = line.atoms.len().saturating_sub(1).max(1) as f32;
+        let gaps = atoms[line.atoms.clone()].iter().skip(1).filter(|a| !a.tight).count().max(1) as f32;
         let (mut x, stretch) = match u.align {
             Align::Center => ((u.rect.x0 + u.rect.x1 - line.width) * 0.5, 0.0),
-            Align::Justify if whole && slack < 2.5 * size => (left, slack / gaps),
+            Align::Justify if whole && slack < 0.3 * size * gaps => (left, slack / gaps),
             _ => (left, 0.0),
         };
         for (k, a) in atoms[line.atoms.clone()].iter().enumerate() {
             if k > 0 {
-                x += a.gap + stretch;
+                x += a.gap + if a.tight { 0.0 } else { stretch };
             }
             for &(ink, target, at, width) in &a.items {
                 placed.push(Placed { ink, target, at, x, baseline: y, width });

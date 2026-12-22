@@ -188,7 +188,9 @@ fn absorb(row: &Row<'_>, tokens: &mut [Token]) {
             tokens[i..end].iter_mut().for_each(|t| t.math = true);
         } else if left {
             let mut k = i;
-            if binary(row.ch(tokens[i - 1].chars.end - 1)) && !tokens[k].operator {
+            // 函数的自变量：`F` 后面的 `(x)`。
+            let argument = row.ch(tokens[k].chars.start) == '(' && !tokens[k].operator;
+            if (binary(row.ch(tokens[i - 1].chars.end - 1)) || argument) && !tokens[k].operator {
                 tokens[k].math = true;
                 k += 1;
             }
@@ -270,6 +272,8 @@ fn split(row: &Row<'_>, w: Range<usize>, out: &mut Vec<Token>) {
     while i < w.end {
         let m = math[i - w.start];
         let e = (i..w.end).find(|&k| math[k - w.start] != m).unwrap_or(w.end);
+        // “152 layers—8×”里的乘号：单独的简单运算符照正文打出来，不做占位，模型才看得懂“8 倍”。
+        let m = m && !(i..e).all(|k| "×±+=<>÷−".contains(ch(k)) && !row.small(k));
         out.push(Token { chars: i..e, math: m, glue: false, operator: false });
         i = e;
     }

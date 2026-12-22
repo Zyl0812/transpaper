@@ -52,6 +52,8 @@ pub struct Sentence {
     pub chars: Vec<usize>,
     /// `text` 的每个 `char` 来自哪个原文字符；占位符和补出的空格为 `None`。
     pub map: Vec<Option<usize>>,
+    /// 段首的粗体小标题（“Residual Representations.”），译文也用粗体。
+    pub bold: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -181,11 +183,11 @@ pub fn page(doc: &Document, page: usize, survey: &Survey, cancel: &CancelToken) 
         }
     }
     // 没有标点的一两个词自成一行，又不和任何一栏正文的左边对齐：插图、表格里漏网的标签。
-    let lefts: Vec<f32> = units.iter().filter(|u| u.lines.len() > 2).map(|u| u.rect.x0).collect();
+    let lefts: Vec<f32> = units.iter().filter(|u| u.lines.len() > 2 && u.source().split_whitespace().count() > 3 * u.lines.len()).map(|u| u.rect.x0).collect();
     units.retain(|u| {
         let words = u.sentences.iter().map(|s| s.text.split_whitespace().count()).sum::<usize>();
         let open = u.sentences.last().is_some_and(|s| !s.text.ends_with(['.', ':', '?', '!', ';']));
-        !(u.kind == Kind::Body && u.lines.len() == 1 && words <= 4 && open) || lefts.iter().any(|x| (x - u.rect.x0).abs() < 3.0)
+        !(u.kind == Kind::Body && words <= (2 * u.lines.len()).max(4) && open && !u.source().eq_ignore_ascii_case("abstract")) || lefts.iter().any(|x| (x - u.rect.x0).abs() < 3.0)
     });
     boxes.extend(flow.left_out.iter().filter(|s| s.page == page).map(|s| s.rect));
     boxes.extend(text.lines.iter().map(|l| l.bbox));
@@ -507,6 +509,9 @@ fn unit(tp: &TextPage, kind: Kind, lines: &[Line]) -> Option<Unit> {
     if first.quad.direction().x < 0.98 {
         return None;
     }
+    // 全大写的单行（“1 INTRODUCTION”“ABSTRACT”）是小型大写排的标题，版面分析常当成正文。
+    let capitals = lines.iter().flat_map(|l| &l.chars).map(|&i| tp.chars[i].c).filter(|c| c.is_alphabetic()).all(char::is_uppercase);
+    let kind = if kind == Kind::Body && lines.len() == 1 && capitals { Kind::Heading } else { kind };
     let mut formulas: Vec<Formula> = Vec::new();
     let mut pieces: Vec<Piece> = Vec::new();
     for (n, line) in lines.iter().enumerate() {
@@ -547,7 +552,12 @@ fn unit(tp: &TextPage, kind: Kind, lines: &[Line]) -> Option<Unit> {
             }
         }
     }
-    let sentences = sentences(&pieces, &formulas, kind == Kind::Heading);
+    let mut sentences = sentences(&pieces, &formulas, kind == Kind::Heading);
+    for s in &mut sentences {
+        let letters = || s.chars.iter().map(|&i| &tp.chars[i]).filter(|c| c.c.is_alphabetic());
+        let heavy = letters().filter(|c| tp.styles.get(usize::from(c.style).wrapping_sub(1)).is_some_and(|s| s.bold || s.weight >= 600 || bold_name(&s.name))).count();
+        s.bold = heavy * 10 > letters().count() * 8;
+    }
     // 没有一个像样的英文单词：编号、单独的符号、页边数字，不值得送翻。
     let words = sentences.iter().flat_map(|s| s.text.split(|c: char| !c.is_alphabetic())).filter(|w| w.chars().count() >= 3).count();
     if words == 0 {
@@ -567,7 +577,10 @@ fn unit(tp: &TextPage, kind: Kind, lines: &[Line]) -> Option<Unit> {
 pub(crate) fn extent(tp: &TextPage, i: usize) -> Rect {
     let c = &tp.chars[i];
     let r = c.quad.bbox();
-    let hangs = tp.styles.get(usize::from(c.style).wrapping_sub(1)).is_some_and(|s| s.name.to_ascii_lowercase().starts_with("cmex")) || c.c == '√';
+    // 同一字体里的帽子、波浪号（m̂）不往下挂，仍按普通字框算，否则所在行会被撑开。
+    let accent = matches!(c.c, '\u{300}'..='\u{36f}' | 'ˆ' | '˜' | '^' | '~' | '¯');
+    let extension = tp.styles.get(usize::from(c.style).wrapping_sub(1)).is_some_and(|s| s.name.to_ascii_lowercase().starts_with("cmex"));
+    let hangs = c.c == '√' || (extension && !accent);
     if hangs {
         let base = r.y1 - 0.2 * r.height();
         return Rect::new(r.x0, base - 0.05 * c.size, r.x1, base + c.size);
@@ -696,7 +709,7 @@ fn sentences(pieces: &[Piece], formulas: &[Formula], whole: bool) -> Vec<Sentenc
         if kept > 0 {
             chars.sort_unstable();
             chars.dedup();
-            out.push(Sentence { text: text.trim().to_string(), chars: std::mem::take(chars), map: map[lead..lead + kept].to_vec() });
+            out.push(Sentence { text: text.trim().to_string(), chars: std::mem::take(chars), map: map[lead..lead + kept].to_vec(), bold: false });
         }
         text.clear();
         map.clear();
