@@ -3,17 +3,17 @@
 //! 数据在全局的 `Book` 里：别的标签页改了、agent 在另一个进程里改了，都由它通知到每份文档。
 
 use super::{Answer, DocView, Mark, Side};
-use bilingual_engine::align;
-use bilingual_library::export::place;
-use bilingual_library::log::Record;
-use bilingual_library::notebook::{Annotation, Color, Example, Notebook, Source, Word, key};
-use bilingual_library::now;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Bounds, Context, Entity, Global, Hsla, Pixels, Subscription, Window, rgba};
 use reader_core::Rect;
+use transpaper_engine::align;
+use transpaper_library::export::place;
+use transpaper_library::log::Record;
+use transpaper_library::notebook::{Annotation, Color, Example, Notebook, Source, Word, key};
+use transpaper_library::now;
 
 pub struct Book(pub Notebook);
 

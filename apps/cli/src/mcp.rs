@@ -1,8 +1,8 @@
 //! MCP 服务端：把 `tools` 里的工具交给 agent。协议部分用 Darkline 的 `reader-mcp`。
 
 use crate::tools::{self, Effect};
-use bilingual_library::brand;
 use reader_mcp::{Backend, Call, Info, Limits, Reply, Tool};
+use transpaper_library::brand;
 
 const INSTRUCTIONS: &str = "双语 PDF 阅读器的本地数据：生词本、批注、论文原文与译文。\
 整理或导出生词本：先 list_words 看内容，用 save_words 改标签、释义、备注，再用 export_words 写成文件；\

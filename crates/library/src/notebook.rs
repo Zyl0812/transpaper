@@ -4,11 +4,11 @@
 //! 对应关系现算。记录里的页码都从 1 开始，和界面、导出的一致。
 
 use crate::log::{Log, Record};
-use bilingual_engine::cache;
-use bilingual_engine::translate::lookup::Card;
 use reader_core::Rect;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use transpaper_engine::cache;
+use transpaper_engine::translate::lookup::Card;
 
 /// 来自哪份 PDF。认文件只看 `hash`（内容哈希），标题和路径是给人看的。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

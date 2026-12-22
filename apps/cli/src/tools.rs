@@ -2,19 +2,19 @@
 //!
 //! 数据和窗口共用同一份文件；改完通知窗口重读，正开着的界面会立刻更新。
 
-use bilingual_engine::align;
-use bilingual_engine::cache::file_hash;
-use bilingual_engine::provider::Provider;
-use bilingual_engine::session::{Session, Status};
-use bilingual_library::config::{self, Config};
-use bilingual_library::export::{self, Format};
-use bilingual_library::log::Record;
-use bilingual_library::notebook::{Annotation, Color, Example, Notebook, Source, Word, key};
-use bilingual_library::{app, now};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
+use transpaper_engine::align;
+use transpaper_engine::cache::file_hash;
+use transpaper_engine::provider::Provider;
+use transpaper_engine::session::{Session, Status};
+use transpaper_library::config::{self, Config};
+use transpaper_library::export::{self, Format};
+use transpaper_library::log::Record;
+use transpaper_library::notebook::{Annotation, Color, Example, Notebook, Source, Word, key};
+use transpaper_library::{app, now};
 
 /// 一次最多读几页：再多，结果会把 agent 的上下文塞满。
 const PAGES: usize = 10;

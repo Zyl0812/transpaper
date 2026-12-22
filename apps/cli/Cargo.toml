@@ -1,5 +1,5 @@
 [package]
-name = "bilingual-cli"
+name = "transpaper-cli"
 version.workspace = true
 publish = false
 edition.workspace = true
@@ -7,8 +7,8 @@ rust-version.workspace = true
 description = "命令行和 MCP 入口：查生词、批注、读译文，也用于无界面验证。"
 
 [dependencies]
-bilingual-engine = { path = "../../crates/engine" }
-bilingual-library = { path = "../../crates/library" }
+transpaper-engine = { path = "../../crates/engine" }
+transpaper-library = { path = "../../crates/library" }
 reader-core.workspace = true
 reader-mcp.workspace = true
 serde.workspace = true

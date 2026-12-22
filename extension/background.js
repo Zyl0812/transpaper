@@ -1,5 +1,5 @@
-// 协议名要和桌面端 apps/desktop/src/brand.rs 的 ID 一致。
-const SCHEME = "bilingual-reader";
+// 协议名要和桌面端 crates/library/src/brand.rs 的 ID 一致。
+const SCHEME = "transpaper";
 
 // 把页面地址换成 PDF 地址；认不出来的原样交给桌面端，由它检查内容是不是 PDF。
 function pdfUrl(url) {
@@ -24,6 +24,6 @@ function open(url, tabId) {
 chrome.action.onClicked.addListener((tab) => open(tab.url, tab.id));
 
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.contextMenus.create({ id: "open-link", title: "用双语阅读器打开链接中的 PDF", contexts: ["link"] });
+  chrome.contextMenus.create({ id: "open-link", title: "用 TransPaper 打开链接中的 PDF", contexts: ["link"] });
 });
 chrome.contextMenus.onClicked.addListener((info, tab) => open(info.linkUrl, tab.id));

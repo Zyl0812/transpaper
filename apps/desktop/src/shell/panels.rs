@@ -2,8 +2,6 @@
 
 use super::Shell;
 use crate::doc_view::{Book, DocView, change, tint};
-use bilingual_library::export::{self, Format};
-use bilingual_library::notebook::{Annotation, Word, key};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
@@ -11,6 +9,8 @@ use gpui_kit::component::{ActiveTheme, IconName, Sizable, StyledExt, WindowExt, 
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Div, Entity, SharedString, Window, div, px, rgb, uniform_list};
 use std::path::PathBuf;
+use transpaper_library::export::{self, Format};
+use transpaper_library::notebook::{Annotation, Word, key};
 
 /// 列表每行一样高，几千条也只画看得见的。
 const ROW: f32 = 74.0;

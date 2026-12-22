@@ -4,12 +4,6 @@ mod notes;
 
 use crate::camera::Camera;
 use crate::tiles::{PageDraw, Tiles, bounds};
-use bilingual_engine::align::{self, Spot};
-use bilingual_engine::provider::{Failure, Provider};
-use bilingual_engine::session::{Session, Status};
-use bilingual_engine::translate::lookup::Card;
-use bilingual_library::config;
-use bilingual_library::notebook::Annotation;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
 use gpui_kit::prelude::*;
@@ -27,6 +21,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use transpaper_engine::align::{self, Spot};
+use transpaper_engine::provider::{Failure, Provider};
+use transpaper_engine::session::{Session, Status};
+use transpaper_engine::translate::lookup::Card;
+use transpaper_library::config;
+use transpaper_library::notebook::Annotation;
 
 /// 悬停或选中的句子（另一栏的对应句更深）、对应的词语、搜索结果和当前结果。
 const SENTENCE: u32 = 0xffcc004d;

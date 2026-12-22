@@ -1,5 +1,5 @@
 [package]
-name = "bilingual-library"
+name = "transpaper-library"
 version.workspace = true
 publish = false
 edition.workspace = true
@@ -7,7 +7,7 @@ rust-version.workspace = true
 description = "用户自己的数据：设置、批注、生词本和导出。界面、命令行和 MCP 共用。"
 
 [dependencies]
-bilingual-engine = { path = "../engine" }
+transpaper-engine = { path = "../engine" }
 reader-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true

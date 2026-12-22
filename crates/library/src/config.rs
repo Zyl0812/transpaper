@@ -3,9 +3,9 @@
 //! API 密钥用 Windows DPAPI 按当前用户加密后再写盘，拷走配置文件的人解不开。
 
 use crate::brand;
-use bilingual_engine::provider::Provider;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use transpaper_engine::provider::Provider;
 
 const RECENT: usize = 20;
 
@@ -19,8 +19,8 @@ pub struct Config {
 }
 
 fn dir(var: &str) -> PathBuf {
-    // 验证时用 BILINGUAL_HOME 指到临时目录，不碰真实配置。
-    std::env::var_os("BILINGUAL_HOME").or_else(|| std::env::var_os(var)).map_or_else(std::env::temp_dir, PathBuf::from).join(brand::ID)
+    // 验证时用 TRANSPAPER_HOME 指到临时目录，不碰真实配置。
+    std::env::var_os("TRANSPAPER_HOME").or_else(|| std::env::var_os(var)).map_or_else(std::env::temp_dir, PathBuf::from).join(brand::ID)
 }
 
 /// 批注和生词本。
@@ -29,7 +29,7 @@ pub fn data_dir() -> PathBuf {
 }
 
 pub fn cache_dir() -> PathBuf {
-    bilingual_engine::session::cache_root(dir("LOCALAPPDATA"))
+    transpaper_engine::session::cache_root(dir("LOCALAPPDATA"))
 }
 
 fn file() -> PathBuf {

@@ -13,7 +13,7 @@ pub const PAGE: &str = "--page=";
 
 pub fn pipe() -> String {
     // 验证用的隔离环境自成一套，不和真正在用的那个窗口串话。
-    let home = std::env::var("BILINGUAL_HOME").map(|h| format!("-{:x}", h.bytes().fold(5381u64, |a, b| a.wrapping_mul(33) ^ u64::from(b)))).unwrap_or_default();
+    let home = std::env::var("TRANSPAPER_HOME").map(|h| format!("-{:x}", h.bytes().fold(5381u64, |a, b| a.wrapping_mul(33) ^ u64::from(b)))).unwrap_or_default();
     format!(r"\\.\pipe\{}{home}", brand::ID)
 }
 
@@ -41,7 +41,7 @@ pub fn open(path: &Path, page: Option<usize>) -> Result<(), String> {
     if send(&args) {
         return Ok(());
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name(format!("bilingual-desktop{}", std::env::consts::EXE_SUFFIX));
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name(format!("{}{}", brand::ID, std::env::consts::EXE_SUFFIX));
     // 断开标准输入输出：MCP 的消息就走在上面，不能让窗口占着。
     Command::new(&exe).args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(drop).map_err(|e| format!("启动不了 {}：{e}", exe.display()))
 }

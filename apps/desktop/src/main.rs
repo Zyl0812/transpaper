@@ -3,6 +3,7 @@
 
 mod camera;
 mod card;
+mod default_app;
 mod doc_view;
 mod inbox;
 mod link;
@@ -10,12 +11,12 @@ mod settings;
 mod shell;
 mod tiles;
 
-use bilingual_library::{app, brand};
 use gpui_kit::component::{Theme, TitleBar};
 use gpui_kit::prelude::*;
 use gpui_kit::{Bounds, Context, KeyBinding, Window, WindowBounds, WindowOptions, px, size};
 use shell::Shell;
 use std::path::PathBuf;
+use transpaper_library::{app, brand};
 
 /// 命令行里的文件（换成绝对路径，因为可能要交给另一个进程）、跟在后面的页码和深链接；`--` 之后不再有选项。
 fn targets(args: &[String]) -> Vec<String> {

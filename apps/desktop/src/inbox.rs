@@ -3,8 +3,8 @@
 //! 用命名管道。`FILE_FLAG_FIRST_PIPE_INSTANCE` 让“谁是第一个”由系统裁决，不会有两个进程同时
 //! 以为自己是第一个；管道只接本机、只许当前用户写。
 
-use bilingual_library::app;
 use std::io::Read;
+use transpaper_library::app;
 
 /// 单条消息的上限：几十个文件路径绰绰有余，又不至于被塞满内存。
 const LIMIT: u64 = 64 << 10;

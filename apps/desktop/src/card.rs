@@ -1,14 +1,14 @@
 //! 划词之后的释义卡片、点开高亮后的批注卡片，以及译文被截断时的悬停展开。
 
 use crate::doc_view::{Answer, DocView, Editing, Picked, Side, tint};
-use bilingual_engine::provider::Failure;
-use bilingual_library::notebook::Color;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Anchor, AnyElement, App, Bounds, Context, Div, MouseButton, Pixels, SharedString, Window, anchored, deferred, div, point, px, rgb};
+use transpaper_engine::provider::Failure;
+use transpaper_library::notebook::Color;
 
 /// 挂在 `at` 下方，下面放不下就翻到上方，不盖住 `at` 本身。
 fn float(at: Bounds<Pixels>, body: impl IntoElement) -> AnyElement {

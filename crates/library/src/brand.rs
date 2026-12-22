@@ -1,5 +1,5 @@
-//! 产品名只写在这里（名字未定，改名时改这一个文件和 `extension/`）。
+//! 产品名。代码里都从这里取；`extension/` 里的名字和协议要和这里一致。
 
-pub const NAME: &str = "双语阅读器";
-/// 单实例标识，也是配置和缓存目录名。
-pub const ID: &str = "bilingual-reader";
+pub const NAME: &str = "TransPaper";
+/// 数据目录名、单实例标识、浏览器协议名，也是桌面程序的文件名。
+pub const ID: &str = "transpaper";

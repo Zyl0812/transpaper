@@ -1,24 +1,24 @@
 //! 排查用的命令：不开窗口就能看切分、跑翻译、渲染左右两栏。
 //!
-//! 和给 agent 的工具不同，这里不碰用户的设置和缓存：接口配置取自环境变量 `BILINGUAL_BASE_URL`、`BILINGUAL_MODEL`、`BILINGUAL_API_KEY`。
+//! 和给 agent 的工具不同，这里不碰用户的设置和缓存：接口配置取自环境变量 `TRANSPAPER_BASE_URL`、`TRANSPAPER_MODEL`、`TRANSPAPER_API_KEY`。
 
-use bilingual_engine::align::{self, Spot};
-use bilingual_engine::provider::Provider;
-use bilingual_engine::segment::{self, Survey};
-use bilingual_engine::session::{Session, Status};
 use reader_core::{Bitmap, CancelToken, Document, Rect, RenderRequest};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use transpaper_engine::align::{self, Spot};
+use transpaper_engine::provider::Provider;
+use transpaper_engine::segment::{self, Survey};
+use transpaper_engine::session::{Session, Status};
 
 pub const USAGE: &str = "\
-  bilingual-cli segments <pdf> <页码>
-  bilingual-cli page <pdf> <页码> -o <输出目录> [--cache <目录>] [--scale 2] [--mark <x>,<y>]
+  transpaper-cli segments <pdf> <页码>
+  transpaper-cli page <pdf> <页码> -o <输出目录> [--cache <目录>] [--scale 2] [--mark <x>,<y>]
       翻译一页并写出 left.png、right.png；--mark 用右栏页面坐标（点）查一句，两边都标出来
-  bilingual-cli lookup <pdf> <页码> <x>,<y> <选中的译文> [--cache <目录>]";
+  transpaper-cli lookup <pdf> <页码> <x>,<y> <选中的译文> [--cache <目录>]";
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut words = Vec::new();
-    let (mut out, mut cache, mut scale, mut mark) = (PathBuf::from("."), std::env::temp_dir().join("bilingual-cli"), 2.0f32, None);
+    let (mut out, mut cache, mut scale, mut mark) = (PathBuf::from("."), std::env::temp_dir().join("transpaper-cli"), 2.0f32, None);
     let mut args = args.iter().cloned();
     while let Some(a) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{a} 缺少参数"));
@@ -112,7 +112,7 @@ fn segments(pdf: &Path, page: usize) -> Result<(), String> {
 
 fn translated(pdf: &Path, page: usize, cache: &Path) -> Result<Session, String> {
     let env = |k: &str| std::env::var(k).unwrap_or_default();
-    let provider = Provider { base_url: env("BILINGUAL_BASE_URL"), model: env("BILINGUAL_MODEL"), api_key: env("BILINGUAL_API_KEY"), ..Default::default() };
+    let provider = Provider { base_url: env("TRANSPAPER_BASE_URL"), model: env("TRANSPAPER_MODEL"), api_key: env("TRANSPAPER_API_KEY"), ..Default::default() };
     let t = Instant::now();
     let s = Session::open(pdf, None, cache, provider).map_err(|e| e.to_string())?;
     s.want(vec![page]);

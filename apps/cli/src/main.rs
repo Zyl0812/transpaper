@@ -1,7 +1,7 @@
 //! 命令行入口。
 //!
 //! 给 agent 和脚本用的功能都在 `tools` 的一张表里，这里只把它接到两种用法上：
-//! `bilingual-cli <工具> --参数 值` 输出 JSON，`bilingual-cli mcp` 作为 MCP 服务端。
+//! `transpaper-cli <工具> --参数 值` 输出 JSON，`transpaper-cli mcp` 作为 MCP 服务端。
 //! `segments`、`page`、`lookup` 是排查版面和翻译用的，在 `debug`。
 
 mod debug;
@@ -41,7 +41,7 @@ fn print(text: &str) {
 }
 
 fn usage() -> String {
-    let mut out = String::from("用法：bilingual-cli <命令> [--参数 值]…，结果是 JSON。数组参数可以重复写，对象数组写 JSON。\n");
+    let mut out = String::from("用法：transpaper-cli <命令> [--参数 值]…，结果是 JSON。数组参数可以重复写，对象数组写 JSON。\n");
     for t in tools::all() {
         out += &format!("\n{}\n    {}\n", t.name, t.about);
         let required = t.schema["required"].as_array().cloned().unwrap_or_default();
@@ -55,7 +55,7 @@ fn usage() -> String {
 
 fn tool(name: &str, args: &[String]) -> Result<(), String> {
     let list = tools::all();
-    let t = list.iter().find(|t| t.name == name).ok_or_else(|| format!("没有这个命令：{name}。运行 bilingual-cli help 看全部命令"))?;
+    let t = list.iter().find(|t| t.name == name).ok_or_else(|| format!("没有这个命令：{name}。运行 transpaper-cli help 看全部命令"))?;
     if args.iter().any(|a| a == "--help" || a == "-h") {
         print(&format!("{}\n{}", t.about, serde_json::to_string_pretty(&t.schema).unwrap_or_default()));
         return Ok(());

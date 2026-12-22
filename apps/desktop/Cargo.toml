@@ -1,14 +1,24 @@
 [package]
-name = "bilingual-desktop"
+name = "transpaper-desktop"
 version.workspace = true
 publish = false
 edition.workspace = true
 rust-version.workspace = true
 description = "双栏对照阅读器（Windows）。"
 
+build = "build.rs"
+
+# 文件名和 brand.rs 的 ID 一致：命令行靠它找到同目录下的窗口程序。
+[[bin]]
+name = "transpaper"
+path = "src/main.rs"
+
+[build-dependencies]
+embed-resource = "3"
+
 [dependencies]
-bilingual-engine = { path = "../../crates/engine" }
-bilingual-library = { path = "../../crates/library" }
+transpaper-engine = { path = "../../crates/engine" }
+transpaper-library = { path = "../../crates/library" }
 reader-core.workspace = true
 gpui-kit = "1.1"
 image = { version = "0.25", default-features = false }
@@ -22,6 +32,6 @@ tracing.workspace = true
 [dev-dependencies]
 gpui-kit = { version = "1.1", features = ["test-support"] }
 
-# 单实例管道（inbox.rs）、协议登记（link.rs）。
+# 单实例管道（inbox.rs）、协议登记（link.rs）、文件关联（default_app.rs）。
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Registry"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Registry", "Win32_UI_Shell"] }

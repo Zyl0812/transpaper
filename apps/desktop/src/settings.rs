@@ -1,14 +1,15 @@
-//! 模型设置对话框。
+//! 设置对话框：翻译模型，以及和系统、浏览器的关联。
 
 use crate::doc_view::blocking;
 use crate::shell::Shell;
-use bilingual_engine::provider::Provider;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, Window, div, px};
+use transpaper_engine::provider::Provider;
+use transpaper_library::brand;
 
 /// 常见服务的地址；模型名由用户自己填，写死了很快就过时。
 const PRESETS: [(&str, &str); 4] =
@@ -39,7 +40,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
         testing: false,
         result: None,
     });
-    window.open_dialog(cx, move |d, _, _| d.title("翻译模型").w(px(480.0)).child(form.clone()));
+    window.open_dialog(cx, move |d, _, _| d.title("设置").w(px(480.0)).child(form.clone()));
 }
 
 impl Form {
@@ -86,6 +87,7 @@ impl Render for Form {
             _ => None,
         };
         let ready = self.provider(cx).configured();
+        let default = crate::default_app::is_default();
         v_flex()
             .gap_3()
             .child(presets)
@@ -94,6 +96,18 @@ impl Render for Form {
             .child(field("API 密钥（本地模型可留空）", Input::new(&self.key).mask_toggle()))
             .child(field("同时请求数", Input::new(&self.parallel)))
             .children(verdict.map(|(t, c)| div().text_sm().text_color(c).child(t)))
+            .child(h_flex().gap_2().child(div().flex_1().text_sm().text_color(muted).child(format!("双击 PDF 就用 {} 打开", brand::NAME))).child(
+                Button::new("default").small().outline().label(if default { "已是默认" } else { "设为默认" }).disabled(default).on_click(|_, window, cx| {
+                    let note = match crate::default_app::register() {
+                        Ok(()) => {
+                            cx.open_url(&crate::default_app::settings_page());
+                            Notification::info(format!("请在打开的系统设置里，把 .pdf 的默认应用改成 {}。", brand::NAME))
+                        }
+                        Err(e) => Notification::error(e),
+                    };
+                    window.push_notification(note, cx);
+                }),
+            ))
             .child(h_flex().gap_2().child(div().flex_1().text_sm().text_color(muted).child("配合浏览器扩展，从网页一键打开 PDF")).child(
                 Button::new("link").small().outline().label("允许浏览器唤起").on_click(|_, window, cx| {
                     let note = match crate::link::register() {

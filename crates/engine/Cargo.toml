@@ -1,5 +1,5 @@
 [package]
-name = "bilingual-engine"
+name = "transpaper-engine"
 version.workspace = true
 publish = false
 edition.workspace = true

@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "双语阅读器：打开当前 PDF",
+  "name": "TransPaper：打开当前 PDF",
   "version": "0.1.0",
   "description": "把正在看的在线 PDF（如 arXiv）交给桌面端双栏对照阅读。",
   "permissions": ["activeTab", "contextMenus"],
-  "action": { "default_title": "用双语阅读器打开" },
+  "action": { "default_title": "用 TransPaper 打开" },
   "background": { "service_worker": "background.js" }
 }

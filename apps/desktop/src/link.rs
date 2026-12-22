@@ -1,11 +1,11 @@
-//! 浏览器唤起：`bilingual-reader://open?url=https%3A%2F%2F…`，下载后打开。
+//! 浏览器唤起：`transpaper://open?url=https%3A%2F%2F…`，下载后打开。
 //!
 //! 任何网页都能发起这个链接，所以这里只认 `open`、只下载 https、限制大小，并且确认内容真是 PDF。
 
-use bilingual_library::{brand, config};
 use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
+use transpaper_library::{brand, config};
 
 const LIMIT: u64 = 200 << 20;
 
@@ -37,7 +37,7 @@ fn decode(s: &str) -> Option<String> {
 pub fn fetch(url: &str) -> Result<PathBuf, String> {
     let dir = config::cache_dir().join("downloads");
     // 文件名就是标签页标题，区分不同地址的哈希放在目录名里。
-    let dir = dir.join(&bilingual_engine::cache::file_hash(url.as_bytes())[..12]);
+    let dir = dir.join(&transpaper_engine::cache::file_hash(url.as_bytes())[..12]);
     let path = dir.join(format!("{}.pdf", stem(url)));
     if path.is_file() {
         return Ok(path);
@@ -85,8 +85,9 @@ pub fn register() -> Result<(), String> {
     set(&format!(r"{root}\shell\open\command"), None, &format!("\"{}\" -- \"%1\"", exe.display()))
 }
 
+/// 写当前用户注册表里的一个字符串值；`name` 为空是默认值。
 #[cfg(windows)]
-fn set(key: &str, name: Option<&str>, value: &str) -> Result<(), String> {
+pub fn set(key: &str, name: Option<&str>, value: &str) -> Result<(), String> {
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let (key, name, value) = (wide(key), name.map(wide), wide(value));

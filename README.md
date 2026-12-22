@@ -1,6 +1,6 @@
-# 双语阅读器（暂名）
+# TransPaper
 
-左栏原版 PDF，右栏保留版式的中文译文，句子和词语双向对照高亮。首版只做 Windows、英译中。
+左栏原版 PDF，右栏保留版式的中文译文，句子和词语双向对照高亮。随用随开：双击 PDF 就读，不用导入，也不会在文件旁边留下任何东西。首版只做 Windows、英译中。
 
 PDF 解析、渲染、版面分析和 OCR 来自 [Darkline](https://github.com/anomalyco/darkline)（子模块，固定提交，未改动），界面用 [GPUI Kit](https://github.com/longbridge/gpui-kit)。
 
@@ -10,11 +10,13 @@ PDF 解析、渲染、版面分析和 OCR 来自 [Darkline](https://github.com/a
 
 ```sh
 git clone --recurse-submodules <仓库地址>
-cargo build --release -p bilingual-desktop
-target/release/bilingual-desktop.exe paper.pdf
+cargo build --release -p transpaper-desktop
+target/release/transpaper.exe paper.pdf
 ```
 
-首次运行在右上角齿轮里填翻译接口：任何 OpenAI 兼容服务都行，本地 Ollama 填 `http://localhost:11434/v1`。
+首次运行在设置里填翻译接口：任何 OpenAI 兼容服务都行，本地 Ollama 填 `http://localhost:11434/v1`。
+
+在设置里点“设为默认”，再到打开的系统设置里把 `.pdf` 改成 TransPaper，之后双击 PDF 就用它打开。程序换了位置要重新点一次。
 
 ## 用法
 
@@ -31,36 +33,36 @@ target/release/bilingual-desktop.exe paper.pdf
 | Ctrl+F，F3 / Shift+F3 | 搜索；查中文搜译文，查英文搜原文 |
 | Ctrl+O / Ctrl+W | 打开、关闭标签页 |
 
-译文按 PDF 内容的哈希缓存在 `%LOCALAPPDATA%\bilingual-reader\cache`，改名或移动文件不影响；换模型会重新翻译，换回来仍可用旧译文。API 密钥按当前 Windows 用户加密后保存。
+译文按 PDF 内容的哈希缓存在 `%LOCALAPPDATA%\transpaper\cache`，改名或移动文件不影响；换模型会重新翻译，换回来仍可用旧译文。API 密钥按当前 Windows 用户加密后保存。
 
-批注和生词本存在 `%APPDATA%\bilingual-reader` 的 `annotations.jsonl`、`vocabulary.jsonl`，不改动 PDF 本身，清掉译文缓存也不受影响。生词本可导出为 CSV（Excel）、Anki 文本、Markdown、JSON；批注可导出为 Markdown、CSV、JSON。
+批注和生词本存在 `%APPDATA%\transpaper` 的 `annotations.jsonl`、`vocabulary.jsonl`，不改动 PDF 本身，清掉译文缓存也不受影响。生词本可导出为 CSV（Excel）、Anki 文本、Markdown、JSON；批注可导出为 Markdown、CSV、JSON。
 
 ## 给 agent 用
 
-`bilingual-cli` 既是命令行，也是 MCP 服务端，两边功能相同：读生词本、批注、原文与译文，整理、导出，加高亮，查词，在窗口里打开某一页。它和窗口共用数据，改完窗口立刻更新。
+`transpaper-cli` 既是命令行，也是 MCP 服务端，两边功能相同：读生词本、批注、原文与译文，整理、导出，加高亮，查词，在窗口里打开某一页。它和窗口共用数据，改完窗口立刻更新。
 
 ```sh
-cargo build --release -p bilingual-cli
+cargo build --release -p transpaper-cli
 # 接到 Claude Code；其他支持 MCP 的软件填同样的命令和参数
-claude mcp add bilingual-reader -- <仓库>/target/release/bilingual-cli.exe mcp
+claude mcp add transpaper -- <仓库>/target/release/transpaper-cli.exe mcp
 ```
 
 之后可以直接说“把这周的生词按主题打好标签，导出到桌面的 Excel”。不用 MCP 时：
 
 ```sh
-bilingual-cli help
-bilingual-cli list_words --since 2026-12-01
-bilingual-cli export_words --path 生词本.csv
-bilingual-cli annotate --document paper.pdf --page 3 --quote "identity mapping" --note 复习
+transpaper-cli help
+transpaper-cli list_words --since 2026-12-01
+transpaper-cli export_words --path 生词本.csv
+transpaper-cli annotate --document paper.pdf --page 3 --quote "identity mapping" --note 复习
 ```
 
 只有 `read_pages` 加 `--translate` 和 `look_up` 会请求翻译模型、花你的额度；导出默认不覆盖已有文件。
 
 ## 从浏览器打开
 
-1. 在设置里点“允许浏览器唤起”（登记 `bilingual-reader://` 协议，只写当前用户的注册表）。
+1. 在设置里点“允许浏览器唤起”（登记 `transpaper://` 协议，只写当前用户的注册表）。
 2. 在 Chrome 的扩展程序页打开“开发者模式”，加载 `extension` 目录。
-3. 在 arXiv 等页面点扩展图标，或右键链接选择“用双语阅读器打开”。
+3. 在 arXiv 等页面点扩展图标，或右键链接选择“用 TransPaper 打开”。
 
 需要登录才能下载的 PDF 还不支持，请先下载再打开。
 
@@ -70,6 +72,7 @@ bilingual-cli annotate --document paper.pdf --page 3 --quote "identity mapping" 
 
 ## 已知限制
 
+- 认文件看的是内容：改名、移动、复制都没关系，但用别的软件标注或编辑后再保存，就会当成新文件，译文和批注要重来。
 - 公式靠字体、符号和上下标判断，不是模型：偶尔会漏认，或把短语误当公式留下。
 - 表格、插图、代码、伪代码和参考文献条目保留原文。
 - 跨页的句子按页断开翻译。
@@ -79,7 +82,7 @@ bilingual-cli annotate --document paper.pdf --page 3 --quote "identity mapping" 
 - `crates/engine`：无界面内核（切分、公式、翻译、排版、合成、对齐、缓存）。
 - `crates/library`：设置、批注、生词本和导出，界面与命令行共用。
 - `apps/desktop`：GPUI 界面。
-- `apps/cli`：命令行和 MCP。功能都在 `tools.rs` 的一张表里；排查版面用 `bilingual-cli page paper.pdf 3 -o out --mark 200,300`。
+- `apps/cli`：命令行和 MCP。功能都在 `tools.rs` 的一张表里；排查版面用 `transpaper-cli page paper.pdf 3 -o out --mark 200,300`。
 - `extension`：Chrome 扩展。
 
 改名时改 `crates/library/src/brand.rs`、`extension/manifest.json` 和 `extension/background.js`。

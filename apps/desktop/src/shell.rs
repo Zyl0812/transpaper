@@ -3,11 +3,6 @@
 mod panels;
 
 use crate::doc_view::{Book, Columns, DocView, Side, State};
-use bilingual_engine::provider::{Failure, Provider};
-use bilingual_engine::session::Status;
-use bilingual_library::brand;
-use bilingual_library::config::Config;
-use bilingual_library::notebook::Notebook;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
@@ -16,6 +11,11 @@ use gpui_kit::component::{ActiveTheme, Icon, IconName, Selectable, Sizable, Styl
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, ExternalPaths, Global, PathPromptOptions, SharedString, WeakEntity, Window, actions, div, px};
 use std::path::PathBuf;
+use transpaper_engine::provider::{Failure, Provider};
+use transpaper_engine::session::Status;
+use transpaper_library::brand;
+use transpaper_library::config::Config;
+use transpaper_library::notebook::Notebook;
 
 actions!(reader, [Open, CloseTab, Search, Settings, ZoomIn, ZoomOut, FitWidth, Copy, NextHit, PrevHit]);
 
@@ -255,7 +255,7 @@ impl Shell {
             .child(column("only-left", IconName::PanelLeft, "只看原文", Columns::Only(Side::Left), cx))
             .child(column("both", IconName::BookOpen, "双栏对照", Columns::Both, cx))
             .child(column("only-right", IconName::PanelRight, "只看译文", Columns::Only(Side::Right), cx))
-            .child(button("settings", IconName::Settings, "翻译模型（Ctrl+,）").on_click(|_, window, cx| crate::settings::open(window, cx)))
+            .child(button("settings", IconName::Settings, "设置（Ctrl+,）").on_click(|_, window, cx| crate::settings::open(window, cx)))
     }
 
     /// 当前页翻译到哪了。
@@ -390,10 +390,9 @@ impl Shell {
             .child(Icon::new(IconName::BookOpen).size(px(40.0)).text_color(muted))
             .child(div().text_color(muted).child("打开一篇英文 PDF，右栏显示保留版式的中文译文"))
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(Button::new("start-open").primary().label("打开 PDF").on_click(cx.listener(|s, _, window, cx| s.pick_files(window, cx))))
-                    .children((!configured).then(|| Button::new("start-setup").outline().label("配置翻译模型").on_click(|_, window, cx| crate::settings::open(window, cx)))),
+                h_flex().gap_2().child(Button::new("start-open").primary().label("打开 PDF").on_click(cx.listener(|s, _, window, cx| s.pick_files(window, cx)))).child(
+                    Button::new("start-setup").outline().label(if configured { "设置" } else { "配置翻译模型" }).on_click(|_, window, cx| crate::settings::open(window, cx)),
+                ),
             )
             .children((!recent.is_empty()).then(|| {
                 v_flex()
