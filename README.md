@@ -1,3 +1,5 @@
+<img src="apps/desktop/icons/app.svg" width="112" alt="">
+
 # TransPaper
 
 左栏原版 PDF，右栏保留版式的中文译文，句子和词语双向对照高亮。随用随开：双击 PDF 就读，不用导入，也不会在文件旁边留下任何东西。首版只做 Windows、英译中。
@@ -84,9 +86,10 @@ transpaper-cli annotate --document paper.pdf --page 3 --quote "identity mapping"
 - `apps/desktop`：GPUI 界面。
 - `apps/cli`：命令行和 MCP。功能都在 `tools.rs` 的一张表里；排查版面用 `transpaper-cli page paper.pdf 3 -o out --mark 200,300`。
 - `extension`：Chrome 扩展。
+- `apps/desktop/icons`：`logo.svg` 是单色线稿；`app*.svg` 是合成 `app.ico` 的三种尺寸（48 以上、32 和 40、24 以下），小尺寸只画头部，否则线条会糊。
 
 改名时改 `crates/library/src/brand.rs`、`extension/manifest.json` 和 `extension/background.js`。
 
 ## 许可
 
-本项目许可未定。依赖的 Darkline 为 MIT 或 Apache-2.0，GPUI Kit 为 Apache-2.0；`apps/desktop/icons` 里的图标来自 Lucide（ISC）。
+本项目许可未定。依赖的 Darkline 为 MIT 或 Apache-2.0，GPUI Kit 为 Apache-2.0；`apps/desktop/icons` 里的 `highlighter.svg` 和 `book-marked.svg` 来自 Lucide（ISC）。

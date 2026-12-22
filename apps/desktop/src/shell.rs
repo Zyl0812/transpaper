@@ -387,7 +387,7 @@ impl Shell {
             .items_center()
             .justify_center()
             .gap_5()
-            .child(Icon::new(IconName::BookOpen).size(px(40.0)).text_color(muted))
+            .child(Icon::default().data(include_bytes!("../icons/logo.svg")).size(px(112.0)))
             .child(div().text_color(muted).child("打开一篇英文 PDF，右栏显示保留版式的中文译文"))
             .child(
                 h_flex().gap_2().child(Button::new("start-open").primary().label("打开 PDF").on_click(cx.listener(|s, _, window, cx| s.pick_files(window, cx)))).child(

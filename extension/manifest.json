@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "description": "把正在看的在线 PDF（如 arXiv）交给桌面端双栏对照阅读。",
   "permissions": ["activeTab", "contextMenus"],
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
   "action": { "default_title": "用 TransPaper 打开" },
   "background": { "service_worker": "background.js" }
 }
