@@ -37,6 +37,15 @@ TransPaper 得以快速实现并保持轻量、原生体验，离不开以下优
 - **命令行与 MCP 服务端**：`transpaper-cli` 既是命令行工具也是 MCP 服务端，与桌面窗口实时共享数据，方便 Claude Code 等 Agent 协助整理生词、批注与检索论文。
 - **随用随开的系统集成**：支持设为 Windows 默认 `.pdf` 阅读器（双击即开），并附带 Chrome 扩展，可从 arXiv 等页面一键唤起阅读。
 - **扫描件离线 OCR**：对无文字层的页面先离线识别再翻译。
+- **原生轻量与极速启动**：纯 Rust 原生单进程架构，冷启动约 0.3 秒；同机实测打开同一篇 15 页英文论文，运行内存仅约 210 MB。
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/benchmark-memory-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/benchmark-memory-light.svg">
+    <img src="docs/benchmark-memory-light.svg" alt="运行内存对比：Rust 原生（TransPaper）vs Electron 架构阅读器 vs Gecko 内核阅读器" width="85%">
+  </picture>
+</p>
 
 ---
 
