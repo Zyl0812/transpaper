@@ -432,10 +432,21 @@ fn rejoin(tp: &TextPage, groups: &mut Vec<Group>, edges: &[usize]) {
     }
 }
 
+/// 上一行句子写完、没到右边就收了，这一行以粗体开头（“Plain Network. Our plain…”）：带段首标题的新一段。
+fn run_in(tp: &TextPage, up: &Line, l: &Line, right: f32) -> bool {
+    let letter = |i: &&usize| tp.chars[**i].c.is_alphabetic();
+    // 两端对齐时整行顶到右边，差一点点也是段尾。
+    up.rect.x1 < right - 0.2 * l.rect.height()
+        && ends(string(tp, &up.chars).trim_end())
+        && l.chars.iter().find(letter).is_some_and(|&i| heavy(tp, i))
+        && !up.chars.iter().rev().find(letter).is_some_and(|&i| heavy(tp, i))
+}
+
 /// 一个块切成若干段：列表按条目，正文在独立公式处断开。每段是它的各行。
 fn parts(tp: &TextPage, group: &Group, body: f32) -> Vec<Vec<Line>> {
     let mut out: Vec<Vec<Line>> = Vec::new();
     let mut open = false;
+    let right = group.lines.iter().map(|l| l.rect.x1).fold(0.0, f32::max);
     for (i, l) in group.lines.iter().enumerate() {
         // 段落里恰好全是公式的一行（“and W ∈ R”）紧跟上一行、顶着左边；独立公式则缩进或隔开。
         let flows = i > 0 && {
@@ -456,7 +467,8 @@ fn parts(tp: &TextPage, group: &Group, body: f32) -> Vec<Vec<Line>> {
             continue;
         }
         let starts = group.kind == Kind::Item && marker(&string(tp, &l.chars));
-        if open && !starts {
+        let runs_in = i > 0 && group.kind == Kind::Body && run_in(tp, &group.lines[i - 1], l, right);
+        if open && !starts && !runs_in {
             out.last_mut().expect("一段已开始").push(l.clone());
         } else {
             out.push(vec![if starts { unmarked(tp, l) } else { l.clone() }]);
@@ -557,9 +569,9 @@ fn unit(tp: &TextPage, kind: Kind, lines: &[Line]) -> Option<Unit> {
     }
     let mut sentences = sentences(&pieces, &formulas, kind == Kind::Heading);
     for s in &mut sentences {
-        let letters = || s.chars.iter().map(|&i| &tp.chars[i]).filter(|c| c.c.is_alphabetic());
-        let heavy = letters().filter(|c| tp.styles.get(usize::from(c.style).wrapping_sub(1)).is_some_and(|s| s.bold || s.weight >= 600 || bold_name(&s.name))).count();
-        s.bold = heavy * 10 > letters().count() * 8;
+        let letters = || s.chars.iter().filter(|&&i| tp.chars[i].c.is_alphabetic());
+        let bold = letters().filter(|&&i| heavy(tp, i)).count();
+        s.bold = bold * 10 > letters().count() * 8;
     }
     // 没有一个像样的英文单词：编号、单独的符号、页边数字，不值得送翻。
     let words = sentences.iter().flat_map(|s| s.text.split(|c: char| !c.is_alphabetic())).filter(|w| w.chars().count() >= 3).count();
@@ -659,6 +671,10 @@ fn look(tp: &TextPage, lines: &[Line]) -> Look {
     sizes.sort_by(f32::total_cmp);
     let size = sizes.get(sizes.len() / 2).copied().unwrap_or_else(|| body_size(tp, &lines[0].chars));
     Look { size, bold: bold * 2 > n, italic: italic * 2 > n, serif: sans * 2 <= n }
+}
+
+fn heavy(tp: &TextPage, i: usize) -> bool {
+    tp.styles.get(usize::from(tp.chars[i].style).wrapping_sub(1)).is_some_and(|s| s.bold || s.weight >= 600 || bold_name(&s.name))
 }
 
 /// 名字里不写 Bold 的粗体（Times 的 Medi、Computer Modern 的 cmbx）。
