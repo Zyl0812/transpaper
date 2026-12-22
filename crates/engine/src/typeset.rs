@@ -9,8 +9,8 @@
 use crate::segment::{Align, Formula, Kind, Line, Unit};
 use reader_core::Rect;
 use reader_ops::edit::{FontSpec, StandardFont, measure_text};
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// 字号最多缩到原来的几成；再小就读不清了，改用悬停展开。
 const MIN_SCALE: f32 = 0.72;
@@ -30,6 +30,8 @@ pub enum Face {
     Han,
     /// WinAnsi 能表示的西文：引擎内置的标准字体。
     Latin,
+    /// 前两种都没有的（带附加符号的人名、数学符号、希腊字母），见 `spare_font`。
+    Spare,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -92,21 +94,41 @@ pub fn latin_font(serif: bool, bold: bool) -> StandardFont {
     }
 }
 
-/// 标准字体里一个字符的宽度（1 em 为 1）。排版会反复问同样的字，查一次记一次。
-fn latin_width(font: StandardFont, c: char) -> f32 {
-    static SEEN: Mutex<Option<HashMap<(&'static str, char), f32>>> = Mutex::new(None);
-    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    *seen.get_or_insert_default().entry((font.name(), c)).or_insert_with(|| measure_text(&FontSpec::Standard(font), c.encode_utf8(&mut [0; 4]), 1.0).map_or(0.5, |w| w as f32))
+/// 备用字体：先用和正文同一风格的系统字体；它也没有的字，内核会接着在系统里找任何一款有的。
+/// 用到的字形嵌进页面，所以不会再有方框。
+pub fn spare_font(serif: bool, bold: bool) -> FontSpec {
+    static FONTS: [OnceLock<FontSpec>; 4] = [const { OnceLock::new() }; 4];
+    let load = || {
+        let name = if serif { "Times New Roman" } else { "Arial" };
+        match reader_core::fonts::family(name, bold, false) {
+            Some((data, index)) => FontSpec::Embedded { bytes: Arc::new((*data).as_ref().to_vec()), index, name: Some(name.into()) },
+            None => FontSpec::Standard(latin_font(serif, bold)),
+        }
+    };
+    FONTS[usize::from(serif) * 2 + usize::from(bold)].get_or_init(load).clone()
 }
 
-/// 只收紧跟得上中文字号的西文；其余（中文、全角标点、希腊字母）都用中文字体。
+/// 一个非中文字符的宽度（1 em 为 1）。排版会反复问同样的字，查一次记一次。
+fn width(serif: bool, bold: bool, c: char) -> f32 {
+    static SEEN: Mutex<BTreeMap<(bool, bool, char), f32>> = Mutex::new(BTreeMap::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let measure = || {
+        let font = if face(c) == Face::Spare { spare_font(serif, bold) } else { FontSpec::Standard(latin_font(serif, bold)) };
+        measure_text(&font, c.encode_utf8(&mut [0; 4]), 1.0).map_or(0.5, |w| w as f32)
+    };
+    *seen.entry((serif, bold, c)).or_insert_with(measure)
+}
+
+/// 中文字体只管汉字、假名、全角标点；它没有的字符会画成方框，所以其余的都走备用字体。
 fn face(c: char) -> Face {
     match c {
         ' '..='~' | '\u{a1}'..='\u{ff}' if !matches!(c, '·' | '§' | '¨') => Face::Latin,
         // 弯引号在中文字体里挤在格子一边，占满一格会离文字很远；用西文字体的窄引号。
         '‘' | '’' | '“' | '”' => Face::Latin,
-        'Œ' | 'œ' | 'Š' | 'š' | 'Ž' | 'ž' | 'Ÿ' | 'ƒ' | '€' | '™' | '•' | '–' => Face::Latin,
-        _ => Face::Han,
+        'Œ' | 'œ' | 'Š' | 'š' | 'Ž' | 'ž' | 'Ÿ' | 'ƒ' | '™' | '•' | '–' => Face::Latin,
+        '·' | '§' | '¨' | '—' | '…' => Face::Han,
+        '\u{3000}'..='\u{33ff}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{fe30}'..='\u{fe4f}' | '\u{ff00}'..='\u{ffef}' => Face::Han,
+        _ => Face::Spare,
     }
 }
 
@@ -125,7 +147,7 @@ fn tidy(text: &str) -> String {
         match c {
             '\u{a0}' | '\u{2002}'..='\u{200a}' | '\t' | '\n' | '\r' => out.push(' '),
             '\u{200b}' | '\u{feff}' | '\u{ad}' => {}
-            '\u{2010}' | '\u{2011}' | '\u{2212}' => out.push('-'),
+            '\u{2010}' | '\u{2011}' => out.push('-'),
             '／' => out.push('/'),
             c => out.push(c),
         }
@@ -149,7 +171,7 @@ fn atoms(u: &Unit, targets: &[Target], size: f32) -> Vec<Atom> {
     let mut prev: Option<char> = None;
     for (t, target) in targets.iter().enumerate() {
         let chars: Vec<char> = tidy(&target.text).chars().collect();
-        let font = latin_font(u.serif, is_bold(u, target));
+        let bold = is_bold(u, target);
         // 模型在中西文之间留了空格（“1. 引言”“网络 [41] 深”）：照留一点间隙。
         let mut spaced = false;
         let mut i = 0;
@@ -191,10 +213,10 @@ fn atoms(u: &Unit, targets: &[Target], size: f32) -> Vec<Atom> {
             let f = face(c);
             // 一个西文词是一个单元，在连字符后可断；中文每字一个单元。
             let mut end = i + 1;
-            if f == Face::Latin {
+            if f != Face::Han {
                 while end < chars.len()
                     && chars[end] != ' '
-                    && face(chars[end]) == Face::Latin
+                    && face(chars[end]) != Face::Han
                     && placeholder(&chars[end..]).is_none()
                     && !(matches!(chars[end - 1], '-' | '/' | '–') && end - i > 2)
                     && end - i < 40
@@ -204,8 +226,8 @@ fn atoms(u: &Unit, targets: &[Target], size: f32) -> Vec<Atom> {
             }
             let items: Vec<(Ink, usize, usize, f32)> = (i..end)
                 .map(|k| {
-                    let c = chars[k];
-                    let w = if f == Face::Han { size } else { latin_width(font, c) * size };
+                    let (c, f) = (chars[k], face(chars[k]));
+                    let w = if f == Face::Han { size } else { width(u.serif, bold, c) * size };
                     (Ink::Char(c, f), t, k, w)
                 })
                 .collect();
@@ -218,11 +240,11 @@ fn atoms(u: &Unit, targets: &[Target], size: f32) -> Vec<Atom> {
                 let (han, latin) = if f == Face::Han { (c, p) } else { (p, c) };
                 p != ' '
                     && face(han) == Face::Han
-                    && face(latin) == Face::Latin
+                    && face(latin) != Face::Han
                     && !punct(han)
                     && (latin.is_alphanumeric() || latin == '%' || (spaced && !matches!(latin, '“' | '”' | '‘' | '’')))
             });
-            let tight = f == Face::Latin && prev.is_some_and(|p| p != ' ' && face(p) == Face::Latin);
+            let tight = f != Face::Han && prev.is_some_and(|p| p != ' ' && face(p) != Face::Han);
             spaced = false;
             out.push(Atom {
                 width: items.iter().map(|i| i.3).sum(),
@@ -440,11 +462,14 @@ fn place(u: &Unit, regions: &[Region<'_>], atoms: &[Atom], size: f32, leading: f
     Some(Set { placed, size, formula_scale: size / u.size, overflow })
 }
 
-/// 截断处换成省略号。
-fn ellipsis(placed: &mut [Placed], size: f32) {
-    if let Some(p) = placed.iter_mut().rev().find(|p| matches!(p.ink, Ink::Char(_, Face::Han))) {
-        p.ink = Ink::Char('…', Face::Han);
-        p.width = size;
+/// 截断处换成省略号：从末尾去掉几个字，腾出一个字宽。
+fn ellipsis(placed: &mut Vec<Placed>, size: f32) {
+    let end = placed.last().map_or(0.0, |p| p.x + p.width);
+    while let Some(p) = placed.pop() {
+        if end - p.x >= 0.99 * size || placed.last().is_none_or(|q| q.baseline != p.baseline) {
+            placed.push(Placed { ink: Ink::Char('…', Face::Han), width: size, ..p });
+            return;
+        }
     }
 }
 

@@ -6,14 +6,19 @@
 use crate::glyphs::{self, Run};
 use crate::rewrite::{self, Hide};
 use crate::segment::{Page, Unit};
-use crate::typeset::{Face, Ink, Placed, Set, Target, formula_at, is_bold, latin_font};
+use crate::typeset::{Face, Ink, Placed, Set, Target, formula_at, is_bold, latin_font, spare_font};
 use kurbo::{Affine, Point};
 use reader_core::{Document, Quad, RawGlyph, Rect};
-use reader_ops::edit::{self, write_standard_font};
+use reader_ops::edit::{self, FontSpec, TextBox, write_standard_font};
 use reader_ops::pdf::{Data, Dict, EditDoc, Obj, Ref, StreamObj};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
+
+/// `edit::add_text` 把第一行基线放在框顶往下多少，占字号的比例。
+fn ascent(font: &FontSpec) -> f64 {
+    if matches!(font, FontSpec::Standard(_)) { 0.718 } else { 0.8 }
+}
 
 /// 一段译文排好后的样子。
 #[derive(Clone, Debug)]
@@ -58,7 +63,7 @@ pub fn page(doc: &Document, page: &Page, blocks: Vec<Block>) -> Option<Composed>
         x.set("BtPage", Obj::Ref(form));
         new.resources.set("XObject", Obj::Dict(x));
     }
-    let mut canvas = Canvas { d: &mut d, resources: new.resources, names: HashMap::new(), out: String::new(), from_page: to_page.inverse() };
+    let mut canvas = Canvas { d: &mut d, resources: new.resources, names: HashMap::new(), out: String::new(), from_page: to_page.inverse(), spare: Vec::new() };
     for c in &covers {
         let (r, ground) = (canvas.from_page.transform_rect_bbox(c.rect), c.paper);
         let _ = writeln!(canvas.out, "q {:.4} {:.4} {:.4} rg {:.3} {:.3} {:.3} {:.3} re f Q", ground[0], ground[1], ground[2], r.x0, r.y0, r.width(), r.height());
@@ -67,7 +72,7 @@ pub fn page(doc: &Document, page: &Page, blocks: Vec<Block>) -> Option<Composed>
         let color = covers.iter().find(|c| c.block == n).map_or(plan.colors[b.unit], |c| c.ink);
         canvas.block(&page.units[b.unit], b, moved, &Drawn { runs: &runs, fonts: &new.fonts, rules: &new.rules, whole: whole.is_some() }, color);
     }
-    let (tail, resources) = (canvas.out, canvas.resources);
+    let (tail, resources, spare) = (canvas.out, canvas.resources, canvas.spare);
     let mut content = b"q\n".to_vec();
     content.extend(new.content);
     content.extend_from_slice(b"\nQ\n");
@@ -77,6 +82,15 @@ pub fn page(doc: &Document, page: &Page, blocks: Vec<Block>) -> Option<Composed>
     pd.set("Resources", Obj::Dict(resources));
     links(&d, &mut pd, to_page, &blocks, page);
     d.set(pid, Obj::Dict(pd));
+    for s in spare {
+        let font = spare_font(s.style.0, s.style.1);
+        let top = s.baseline - ascent(&font) * s.size;
+        // 框宽为零就不折行。
+        let item = TextBox { text: s.text, rect: [s.x, top, s.x, top], font, size: s.size, color: s.color.map(f64::from), ..Default::default() };
+        if let Err(e) = edit::add_text(&mut d, page.page, &item) {
+            tracing::warn!("第 {} 页有字写不出来 {:?}：{e}", page.page + 1, item.text);
+        }
+    }
     let shown = doc.with_overlay(d.overlay().ok()?).ok()?;
     let glyphs = text(page, &blocks, &plan);
     Some(Composed { doc: shown, glyphs, blocks, missed: new.missed })
@@ -248,6 +262,20 @@ struct Canvas<'a> {
     names: HashMap<String, String>,
     out: String,
     from_page: Affine,
+    /// 要用备用字体写的字，等页面写好后再补。
+    spare: Vec<Spare>,
+}
+
+/// 用备用字体写的一小段。
+struct Spare {
+    text: String,
+    x: f64,
+    end: f64,
+    baseline: f64,
+    size: f64,
+    /// 衬线、粗体。
+    style: (bool, bool),
+    color: [f32; 3],
 }
 
 impl Canvas<'_> {
@@ -261,6 +289,10 @@ impl Canvas<'_> {
         for p in &b.set.placed {
             let Ink::Char(c, face) = p.ink else { continue };
             if c == ' ' {
+                continue;
+            }
+            if face == Face::Spare {
+                self.write_spare(c, p, size, (u.serif, is_bold(u, &b.targets[p.target])), color);
                 continue;
             }
             let name = &faces[p.target][usize::from(face == Face::Han)];
@@ -282,6 +314,7 @@ impl Canvas<'_> {
                 Face::Latin => {
                     let _ = writeln!(self.out, "<{:02X}> Tj", win_ansi(c));
                 }
+                Face::Spare => {}
             }
         }
         self.out.push_str("ET\n");
@@ -290,6 +323,19 @@ impl Canvas<'_> {
             self.formula(u, k, p, b.set.formula_scale, &moved[k], drawn);
         }
         self.out.push_str("Q\n");
+    }
+
+    /// 紧挨着上一个字的并成一段：每段各嵌一份字形，段越少越好。
+    fn write_spare(&mut self, c: char, p: &Placed, size: f64, style: (bool, bool), color: [f32; 3]) {
+        let (x, baseline) = (f64::from(p.x), f64::from(p.baseline));
+        let end = x + f64::from(p.width);
+        match self.spare.last_mut() {
+            Some(s) if s.baseline == baseline && (s.end - x).abs() < 0.01 && s.size == size && s.style == style && s.color == color => {
+                s.text.push(c);
+                s.end = end;
+            }
+            _ => self.spare.push(Spare { text: c.into(), x, end, baseline, size, style, color }),
+        }
     }
 
     fn latin(&mut self, serif: bool, bold: bool) -> String {
