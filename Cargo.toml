@@ -6,7 +6,7 @@ exclude = ["vendor"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.99.1"
+rust-version = "1.100.1"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
@@ -14,8 +14,6 @@ license = "MIT OR Apache-2.0"
 reader-core = { path = "vendor/darkline/crates/core", features = ["system-fonts", "store", "serde", "threads"] }
 reader-export = { path = "vendor/darkline/crates/export" }
 reader-ops = { path = "vendor/darkline/crates/ops", default-features = false, features = ["threads", "system-fonts"] }
-reader-rune-view = { path = "vendor/darkline/crates/rune-view", features = ["threads", "system-fonts"] }
-reader-view-core = { path = "vendor/darkline/crates/view-core" }
 hayro-interpret = { version = "0.9", default-features = false, features = ["embed-fonts", "embed-cmaps"] }
 kurbo = "0.13"
 serde = { version = "1", features = ["derive"] }

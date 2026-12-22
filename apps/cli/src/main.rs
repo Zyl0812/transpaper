@@ -74,7 +74,7 @@ fn run() -> Result<(), String> {
             let (p, c) = s.page(page).ok_or("这一页没有译文")?;
             let spot: Spot = align::at(&c, point(at)?).ok_or("这个位置没有译文")?;
             let card = s.lookup(page, spot, picked, false).map_err(|e| e.to_string())?;
-            println!("{card:#?}\n原文位置：{:?}", align::phrase_rects(&p, &c, spot, &card.source));
+            println!("{card:#?}\n原文位置：{:?}", align::phrase_rects(&p, &c, spot, &card.counterpart));
             Ok(())
         }
         _ => Err(USAGE.into()),

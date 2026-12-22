@@ -1,0 +1,824 @@
+//! 一个打开的文档：左原文、右译文，共用一个相机；句子和词语的双向高亮；划词。
+
+use crate::camera::Camera;
+use crate::tiles::{PageDraw, Tiles, bounds};
+use bilingual_engine::align::{self, Spot};
+use bilingual_engine::provider::{Failure, Provider};
+use bilingual_engine::session::{Session, Status};
+use bilingual_engine::translate::lookup::Card;
+use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, Bounds, ClipboardItem, Context, CursorStyle, FocusHandle, Focusable, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Window, canvas, div, fill, px, rgba, size};
+use reader_core::{CancelToken, Document, Granularity, LinkTarget, OutlineItem, Rect, SearchHit, SearchOptions, Selection};
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// 悬停或选中的句子（另一栏的对应句更深）、对应的词语、搜索结果和当前结果。
+const SENTENCE: u32 = 0xffcc004d;
+const SENTENCE_SELF: u32 = 0xffcc0029;
+const PHRASE: u32 = 0xff7a0080;
+const FOUND: u32 = 0x3b82f640;
+const FOUND_HERE: u32 = 0x3b82f699;
+
+/// 选中不超过这么长才自动查词；更长的按句子处理，只高亮，不花 token。
+const LOOKUP_HAN: usize = 16;
+const LOOKUP_WORDS: usize = 6;
+
+/// 连续缩放停下这么久之后，才按新缩放重画图块。
+const SETTLE: Duration = Duration::from_millis(120);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    pub fn other(self) -> Side {
+        if self == Side::Left { Side::Right } else { Side::Left }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Columns {
+    Both,
+    Only(Side),
+}
+
+pub enum State {
+    Opening,
+    Ready(Arc<Session>),
+    Failed(String),
+}
+
+pub enum Answer {
+    /// 选了整句或一大段：不自动查，等用户点。
+    Idle,
+    Waiting,
+    Ready(Card),
+    Failed(Failure),
+}
+
+/// 划选之后的卡片。它在时，悬停不再改变高亮。
+pub struct Picked {
+    pub side: Side,
+    pub page: usize,
+    pub spot: Spot,
+    pub text: String,
+    /// 选区在页面上的外框，卡片挂在它旁边。
+    pub at: Rect,
+    /// 所在的原文句子。
+    pub source: String,
+    pub answer: Answer,
+    /// 区分前后两次划选，迟到的回答不会贴到新的选区上。
+    ticket: u64,
+}
+
+pub struct TocRow {
+    pub depth: usize,
+    pub title: SharedString,
+    pub page: usize,
+    pub top: Option<f32>,
+}
+
+#[derive(Default)]
+pub struct Find {
+    pub query: String,
+    side: Option<Side>,
+    pub hits: Vec<SearchHit>,
+    pub current: Option<usize>,
+    pub done: bool,
+    cancel: Option<CancelToken>,
+}
+
+struct Mark {
+    page: usize,
+    rect: Rect,
+    color: u32,
+}
+
+/// 滚轮一格的余势：朝目标缓动，不是一跳一跳。
+struct Glide {
+    to: f32,
+    at: Instant,
+}
+
+pub struct DocView {
+    pub path: PathBuf,
+    pub title: SharedString,
+    pub state: State,
+    pub cam: Camera,
+    pub columns: Columns,
+    pub outline: Vec<TocRow>,
+    pub picked: Option<Picked>,
+    pub find: Find,
+    tiles: Tiles,
+    /// 两栏在窗口里的左上角。
+    origin: [Point<Pixels>; 2],
+    hover: Option<(Side, usize, Spot)>,
+    marks: [Vec<Mark>; 2],
+    selection: Option<(Side, Selection)>,
+    dragging: bool,
+    over_link: bool,
+    glide: Option<Glide>,
+    zoomed: Option<Instant>,
+    bar: Bar,
+    changed: Arc<AtomicBool>,
+    wake: async_channel::Sender<()>,
+    tickets: u64,
+    focus: FocusHandle,
+}
+
+impl DocView {
+    pub fn new(path: &Path, provider: Provider, cx: &mut Context<Self>) -> DocView {
+        let (wake, woken) = async_channel::bounded::<()>(1);
+        // 渲染线程和翻译线程只往这个信道里丢一下；攒了多少次都只重画一次。
+        cx.spawn(async move |this, cx| {
+            while woken.recv().await.is_ok() {
+                if this.update(cx, |v: &mut DocView, cx| v.woken(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let file = path.to_path_buf();
+        // 打开要算整个文件的哈希，大文件要几十毫秒，不占界面线程。
+        let opened = blocking("open", move || Session::open(&file, None, &crate::config::cache_dir(), provider).map_err(|e| e.to_string()));
+        cx.spawn(async move |this, cx| {
+            let done = opened.recv().await.unwrap_or_else(|_| Err("打开时出错".into()));
+            let _ = this.update(cx, |v: &mut DocView, cx| {
+                match done {
+                    Ok(s) => v.ready(s),
+                    Err(e) => v.state = State::Failed(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        let notify = wake.clone();
+        DocView {
+            path: path.to_path_buf(),
+            title: path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into(),
+            state: State::Opening,
+            cam: Camera::default(),
+            columns: Columns::Both,
+            outline: Vec::new(),
+            picked: None,
+            find: Find::default(),
+            tiles: Tiles::new(move || {
+                let _ = notify.try_send(());
+            }),
+            origin: Default::default(),
+            hover: None,
+            marks: Default::default(),
+            selection: None,
+            dragging: false,
+            over_link: false,
+            glide: None,
+            zoomed: None,
+            bar: Bar::default(),
+            changed: Arc::default(),
+            wake,
+            tickets: 0,
+            focus: cx.focus_handle(),
+        }
+    }
+
+    pub fn session(&self) -> Option<&Arc<Session>> {
+        if let State::Ready(s) = &self.state { Some(s) } else { None }
+    }
+
+    fn doc(&self, side: Side) -> Option<Document> {
+        let s = self.session()?;
+        Some(if side == Side::Left { s.left().clone() } else { s.right().doc.clone() })
+    }
+
+    pub fn shows(&self, side: Side) -> bool {
+        self.columns == Columns::Both || self.columns == Columns::Only(side)
+    }
+
+    fn ready(&mut self, s: Session) {
+        let (changed, wake) = (self.changed.clone(), self.wake.clone());
+        s.on_change(move || {
+            changed.store(true, Ordering::Release);
+            let _ = wake.try_send(());
+        });
+        self.cam = Camera::new(s.left().page_sizes());
+        self.outline.clear();
+        flatten(&s.left().outline(), 0, &mut self.outline);
+        self.state = State::Ready(Arc::new(s));
+        self.want();
+    }
+
+    /// 后台有新图块或新译文。
+    fn woken(&mut self, cx: &mut Context<Self>) {
+        if self.changed.swap(false, Ordering::AcqRel) {
+            // 译文分批到，已有的高亮按新排版重算；选区里的译文位置可能变了，清掉。
+            if self.selection.is_some_and(|(s, _)| s == Side::Right) && self.picked.is_none() {
+                self.selection = None;
+            }
+            self.mark();
+        }
+        cx.notify();
+    }
+
+    /// 按视口告诉引擎要哪几页：正在看的最先，然后是看得见的，再预取后一页和前一页。
+    pub fn want(&self) {
+        let Some(s) = self.session() else { return };
+        let (here, count) = (self.cam.current(), self.cam.len());
+        let mut pages = vec![here];
+        for p in self.cam.visible().chain([here + 1]).chain(here.checked_sub(1)) {
+            if p < count && !pages.contains(&p) {
+                pages.push(p);
+            }
+        }
+        s.want(pages);
+    }
+
+    pub fn status(&self) -> Option<Status> {
+        self.session()?.status(self.cam.current())
+    }
+
+    /// 没有还在路上的活（验证脚本用）。
+    pub fn settled(&self) -> bool {
+        match &self.state {
+            State::Opening => false,
+            State::Failed(_) => true,
+            State::Ready(_) => !matches!(self.status(), None | Some(Status::Waiting | Status::Working(..))) && !self.tiles.busy() && !matches!(self.picked, Some(Picked { answer: Answer::Waiting, .. })),
+        }
+    }
+
+    // ---- 相机 ----
+
+    fn moved(&mut self, cx: &mut Context<Self>) {
+        self.want();
+        cx.notify();
+    }
+
+    fn center(&self) -> [f32; 2] {
+        [self.cam.viewport[0] * 0.5, self.cam.viewport[1] * 0.5]
+    }
+
+    pub fn zoom_step(&mut self, inward: bool, cx: &mut Context<Self>) {
+        const STEPS: [f32; 15] = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 6.0];
+        let z = self.cam.zoom;
+        let next = if inward { STEPS.iter().find(|s| **s > z * 1.01) } else { STEPS.iter().rev().find(|s| **s < z * 0.99) };
+        if let Some(next) = next {
+            self.cam.zoom_to(*next, self.center());
+            self.moved(cx);
+        }
+    }
+
+    pub fn fit_width(&mut self, cx: &mut Context<Self>) {
+        self.cam.fit_width();
+        self.moved(cx);
+    }
+
+    pub fn set_columns(&mut self, c: Columns, cx: &mut Context<Self>) {
+        self.columns = c;
+        self.moved(cx);
+    }
+
+    pub fn go_to(&mut self, page: usize, top: Option<f32>, cx: &mut Context<Self>) {
+        self.glide = None;
+        self.cam.go_to(page, top);
+        self.moved(cx);
+    }
+
+    fn scroll_by(&mut self, d: [f32; 2], cx: &mut Context<Self>) {
+        self.cam.scroll[0] += d[0];
+        self.cam.scroll[1] += d[1];
+        self.cam.clamp();
+        self.moved(cx);
+    }
+
+    fn wheel(&mut self, side: Side, e: &ScrollEvent, cx: &mut Context<Self>) {
+        if self.session().is_none() {
+            return;
+        }
+        if e.modifiers.control {
+            let dy = match e.delta {
+                ScrollDelta::Lines(d) => d.y * 0.1,
+                ScrollDelta::Pixels(d) => f32::from(d.y) / 300.0,
+            };
+            return self.zoom_by((1.0 + dy).clamp(0.5, 2.0), self.local(side, e.position), cx);
+        }
+        match e.delta {
+            // 触摸板给出精确像素，直接跟手。
+            ScrollDelta::Pixels(d) => {
+                self.glide = None;
+                let (mut x, mut y) = (f32::from(d.x), f32::from(d.y));
+                if e.modifiers.shift && x == 0.0 {
+                    (x, y) = (y, 0.0);
+                }
+                self.scroll_by([-x, -y], cx);
+            }
+            ScrollDelta::Lines(d) if e.modifiers.shift => self.scroll_by([-d.y * 40.0, 0.0], cx),
+            ScrollDelta::Lines(d) => {
+                let from = self.glide.as_ref().map_or(self.cam.scroll[1], |g| g.to);
+                let max = (self.cam.height() - self.cam.viewport[1]).max(0.0);
+                self.glide = Some(Glide { to: (from - d.y * 40.0).clamp(0.0, max), at: self.glide.as_ref().map_or_else(Instant::now, |g| g.at) });
+                cx.notify();
+            }
+        }
+    }
+
+    fn zoom_by(&mut self, factor: f32, at: [f32; 2], cx: &mut Context<Self>) {
+        self.glide = None;
+        self.cam.zoom_to(self.cam.zoom * factor, at);
+        self.zoomed = Some(Instant::now());
+        // 停下之后再要清晰图块。
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTLE).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+        self.moved(cx);
+    }
+
+    fn local(&self, side: Side, p: Point<Pixels>) -> [f32; 2] {
+        let o = self.origin[side as usize];
+        [f32::from(p.x - o.x), f32::from(p.y - o.y)]
+    }
+
+    /// 页面上一块矩形现在在窗口里的位置。
+    pub fn window_rect(&self, side: Side, page: usize, r: Rect) -> Bounds<Pixels> {
+        bounds(self.origin[side as usize], self.on_screen(page, r))
+    }
+
+    fn on_screen(&self, page: usize, r: Rect) -> Rect {
+        let (at, z, s) = (self.cam.page_rect(page), self.cam.zoom, self.cam.scroll);
+        Rect::from_xywh(at.x0 - s[0] + r.x0 * z, at.y0 - s[1] + r.y0 * z, r.width() * z, r.height() * z)
+    }
+
+    // ---- 指针 ----
+
+    fn mouse_down(&mut self, side: Side, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.glide = None;
+        self.picked = None;
+        self.selection = None;
+        if let Some((page, p)) = self.cam.hit(self.local(side, e.position))
+            && let Some(tp) = self.doc(side).and_then(|d| d.text_page(page).ok())
+        {
+            let g = match e.click_count {
+                0 | 1 => Granularity::Char,
+                2 => Granularity::Word,
+                _ => Granularity::Line,
+            };
+            let at = if g == Granularity::Char { Some(tp.caret_at(p)) } else { tp.char_near(p) };
+            self.selection = at.map(|i| (side, Selection::start(&tp, i, g)));
+            self.dragging = self.selection.is_some();
+        }
+        self.mark();
+        cx.notify();
+    }
+
+    fn mouse_move(&mut self, side: Side, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let at = self.local(side, e.position);
+        if self.dragging {
+            if let Some((from, sel)) = &mut self.selection
+                && *from == side
+                && let Some((page, p)) = self.cam.nearest(at)
+                && let State::Ready(s) = &self.state
+                && let Ok(tp) = if side == Side::Left { s.left() } else { &s.right().doc }.text_page(page)
+            {
+                let before = *sel;
+                sel.extend(&tp, tp.caret_at(p));
+                if *sel != before {
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        let hit = self.cam.hit(at);
+        let spot = hit.and_then(|(page, p)| {
+            let (src, c) = self.session()?.page(page)?;
+            let spot = if side == Side::Right { align::at(&c, p) } else { align::at_source(&src, &c, p) }?;
+            Some((side, page, spot))
+        });
+        let link = self.link(side, at).is_some();
+        if std::mem::replace(&mut self.over_link, link) != link {
+            cx.notify();
+        }
+        self.set_hover(spot, cx);
+    }
+
+    fn set_hover(&mut self, spot: Option<(Side, usize, Spot)>, cx: &mut Context<Self>) {
+        if self.hover != spot {
+            self.hover = spot;
+            if self.picked.is_none() {
+                self.mark();
+                cx.notify();
+            }
+        }
+    }
+
+    fn mouse_up(&mut self, side: Side, e: &MouseUpEvent, cx: &mut Context<Self>) {
+        if !std::mem::take(&mut self.dragging) {
+            return;
+        }
+        if self.selection.is_none_or(|(_, s)| s.is_empty()) {
+            self.selection = None;
+            if let Some(target) = self.link(side, self.local(side, e.position)) {
+                self.follow(target, cx);
+            }
+        } else {
+            self.pick(cx);
+        }
+        cx.notify();
+    }
+
+    fn link(&self, side: Side, at: [f32; 2]) -> Option<LinkTarget> {
+        let (page, p) = self.cam.hit(at)?;
+        self.doc(side)?.links(page).into_iter().find(|l| p.x >= l.rect[0] && p.x <= l.rect[2] && p.y >= l.rect[1] && p.y <= l.rect[3]).map(|l| l.target)
+    }
+
+    fn follow(&mut self, target: LinkTarget, cx: &mut Context<Self>) {
+        match target {
+            LinkTarget::Page { page, top } => self.go_to(page, top, cx),
+            // 文件里的链接不可信：只打开网页，别的协议一律不动。
+            LinkTarget::Uri(u) if u.starts_with("https://") || u.starts_with("http://") => cx.open_url(&u),
+            _ => {}
+        }
+    }
+
+    // ---- 选区与查词 ----
+
+    /// 选区在每一页上的矩形。
+    fn selected(&self) -> Vec<(usize, Vec<Rect>)> {
+        let Some((side, sel)) = &self.selection else { return Vec::new() };
+        let Some(doc) = self.doc(*side) else { return Vec::new() };
+        let (a, b) = sel.range();
+        (a.page..=b.page.min(self.cam.len().saturating_sub(1)))
+            .filter_map(|p| {
+                let tp = doc.text_page(p).ok()?;
+                Some((p, tp.range_rects(sel.page_range(p, tp.chars.len())?)))
+            })
+            .collect()
+    }
+
+    pub fn copy(&self, cx: &mut App) {
+        if let Some((side, sel)) = &self.selection
+            && let Some(text) = self.doc(*side).and_then(|d| d.selection_text(sel).ok()).filter(|t| !t.is_empty())
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// 选区定下来了：找出它在哪一句，短的就去查词。
+    fn pick(&mut self, cx: &mut Context<Self>) {
+        let Some((side, sel)) = self.selection else { return };
+        let Some(session) = self.session().cloned() else { return };
+        let Some(text) = self.doc(side).and_then(|d| d.selection_text(&sel).ok()).map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty()) else { return };
+        let Some((page, rects)) = self.selected().into_iter().max_by_key(|(_, r)| r.len()).filter(|(_, r)| !r.is_empty()) else { return };
+        let Some((src, c)) = session.page(page) else { return };
+        let found = match side {
+            Side::Right => align::picked(&c, &rects),
+            Side::Left => rects.iter().find_map(|r| align::at_source(&src, &c, r.center())).map(|s| (s, text)),
+        };
+        let Some((spot, text)) = found else { return };
+        let Some(at) = rects.iter().copied().reduce(|a, r| a.union(&r)) else { return };
+        let short = if side == Side::Right { text.chars().count() <= LOOKUP_HAN } else { text.split_whitespace().count() <= LOOKUP_WORDS };
+        self.tickets += 1;
+        self.picked = Some(Picked { side, page, spot, text, at, source: align::source_text(&src, &c, spot), answer: Answer::Idle, ticket: self.tickets });
+        self.mark();
+        if short {
+            self.ask(cx);
+        }
+    }
+
+    /// 为当前选区查词：释义和对应的原词在同一次请求里。
+    pub fn ask(&mut self, cx: &mut Context<Self>) {
+        let (Some(session), Some(p)) = (self.session().cloned(), &mut self.picked) else { return };
+        let (page, spot, text, left, ticket) = (p.page, p.spot, p.text.clone(), p.side == Side::Left, p.ticket);
+        p.answer = Answer::Waiting;
+        let answer = blocking("lookup", move || session.lookup(page, spot, &text, left));
+        cx.spawn(async move |this, cx| {
+            let done = answer.recv().await.unwrap_or_else(|_| Err(Failure::Temporary("查词时出错".into())));
+            let _ = this.update(cx, |v: &mut DocView, cx| {
+                if let Some(p) = v.picked.as_mut().filter(|p| p.ticket == ticket) {
+                    p.answer = done.map_or_else(Answer::Failed, Answer::Ready);
+                    v.mark();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// 关掉卡片和选区；什么都没开着时返回 `false`。
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.picked.take().is_some() | self.selection.take().is_some();
+        self.mark();
+        cx.notify();
+        open
+    }
+
+    /// 重算两栏的高亮。全部是查表，不联网，所以悬停立即有反应。
+    fn mark(&mut self) {
+        let mut marks: [Vec<Mark>; 2] = Default::default();
+        let target = self.picked.as_ref().map(|p| (p.side, p.page, p.spot)).or(self.hover);
+        if let Some((side, page, spot)) = target
+            && let Some((src, c)) = self.session().and_then(|s| s.page(page))
+        {
+            let mut add = |to: Side, rects: Vec<Rect>, color: u32| marks[to as usize].extend(rects.into_iter().map(|rect| Mark { page, rect, color }));
+            for (to, rects) in [(Side::Left, align::source_rects(&src, &c, spot)), (Side::Right, align::target_rects(&c, spot))] {
+                add(to, rects, if to == side { SENTENCE_SELF } else { SENTENCE });
+            }
+            if let Some(p) = &self.picked {
+                // 模型还没答时，数字、缩写这类两边写法相同的词先在本地对上。
+                let phrase = match &p.answer {
+                    Answer::Ready(card) if !card.counterpart.is_empty() => &card.counterpart,
+                    _ => &p.text,
+                };
+                let to = side.other();
+                add(to, if to == Side::Left { align::phrase_rects(&src, &c, spot, phrase) } else { align::target_phrase_rects(&c, spot, phrase) }, PHRASE);
+            }
+        }
+        self.marks = marks;
+    }
+
+    /// 悬停处的译文因放不下被截断时，返回它的位置和全文，供展开。
+    pub fn cut(&self) -> Option<(usize, Rect, String)> {
+        let (_, page, spot) = self.hover.filter(|_| self.picked.is_none())?;
+        let (_, c) = self.session()?.page(page)?;
+        let b = c.blocks.get(spot.block).filter(|b| b.set.overflow)?;
+        let rect = align::target_rects(&c, spot).into_iter().reduce(|a, r| a.union(&r))?;
+        Some((page, rect, b.targets.iter().map(|t| t.text.as_str()).collect()))
+    }
+
+    // ---- 搜索 ----
+
+    /// 查中文搜译文，否则搜原文。从当前页往后找，绕回开头。
+    pub fn search(&mut self, query: &str, cx: &mut Context<Self>) {
+        let query = query.trim().to_string();
+        if let Some(c) = self.find.cancel.take() {
+            c.cancel();
+        }
+        let side = if query.chars().any(|c| matches!(c as u32, 0x3400..=0x9FFF)) { Side::Right } else { Side::Left };
+        self.find = Find { query: query.clone(), side: Some(side), ..Default::default() };
+        let Some(doc) = self.doc(side).filter(|_| !query.is_empty()) else { return cx.notify() };
+        let (here, count) = (self.cam.current(), self.cam.len());
+        let cancel = CancelToken::new();
+        self.find.cancel = Some(cancel.clone());
+        let (tx, rx) = async_channel::unbounded();
+        let stop = cancel.clone();
+        let _ = std::thread::Builder::new().name("search".into()).spawn(move || {
+            let _ = doc.search(&query, SearchOptions::default(), (here..count).chain(0..here), &stop, |_, hits| tx.send_blocking(hits).is_ok());
+        });
+        cx.spawn(async move |this, cx| {
+            loop {
+                let hits = rx.recv().await;
+                let done = hits.is_err();
+                let alive = this.update(cx, |v: &mut DocView, cx| {
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    v.find.hits.extend(hits.unwrap_or_default());
+                    v.find.done = done;
+                    if v.find.current.is_none() && !v.find.hits.is_empty() {
+                        v.show_hit(0, cx);
+                    }
+                    cx.notify();
+                });
+                if done || alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn step_hit(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let n = self.find.hits.len();
+        if n > 0 {
+            let i = self.find.current.unwrap_or(0);
+            self.show_hit(if forward { (i + 1) % n } else { (i + n - 1) % n }, cx);
+        }
+    }
+
+    fn show_hit(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.find.current = Some(i);
+        let hit = &self.find.hits[i];
+        let (page, r) = (hit.page, hit.rects.first().copied().unwrap_or_default());
+        // 已经在屏幕上就不动。
+        let on = self.on_screen(page, r);
+        if on.y0 < 40.0 || on.y1 > self.cam.viewport[1] - 40.0 {
+            self.cam.go_to(page, Some((r.y0 - self.cam.viewport[1] * 0.3 / self.cam.zoom).max(0.0)));
+        }
+        self.moved(cx);
+    }
+
+    // ---- 画 ----
+
+    fn key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
+        if e.keystroke.modifiers.modified() && !e.keystroke.modifiers.shift {
+            return;
+        }
+        let page = self.cam.viewport[1] * 0.9;
+        match e.keystroke.key.as_str() {
+            "down" => self.scroll_by([0.0, 48.0], cx),
+            "up" => self.scroll_by([0.0, -48.0], cx),
+            "right" => self.scroll_by([48.0, 0.0], cx),
+            "left" => self.scroll_by([-48.0, 0.0], cx),
+            "pagedown" => self.scroll_by([0.0, page], cx),
+            "pageup" => self.scroll_by([0.0, -page], cx),
+            "space" => self.scroll_by([0.0, if e.keystroke.modifiers.shift { -page } else { page }], cx),
+            "home" => self.go_to(0, None, cx),
+            "end" => self.go_to(self.cam.len().saturating_sub(1), None, cx),
+            "escape" => drop(self.dismiss(cx)),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// 布局得到栏的位置后准备这一帧。两栏等宽，以先布局的那栏为准。
+    fn prepare(&mut self, side: Side, at: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Vec<PageDraw> {
+        self.origin[side as usize] = at.origin;
+        let lead = if self.shows(Side::Left) { Side::Left } else { Side::Right };
+        if side == lead {
+            if self.cam.resize([at.size.width.into(), at.size.height.into()], window.scale_factor()) {
+                self.want();
+            }
+            if let Some(y) = self.bar.0.borrow_mut().asked.take() {
+                self.glide = None;
+                self.cam.scroll[1] = y;
+                self.cam.clamp();
+                self.want();
+            }
+            if let Some(g) = &mut self.glide {
+                let now = Instant::now();
+                let dt = now.duration_since(g.at).as_secs_f32().min(0.05);
+                g.at = now;
+                let left = g.to - self.cam.scroll[1];
+                let step = left * (1.0 - (-18.0 * dt.max(0.008)).exp());
+                if left.abs() < 0.6 {
+                    self.cam.scroll[1] = g.to;
+                    self.glide = None;
+                } else {
+                    self.cam.scroll[1] += step;
+                }
+                self.want();
+                cx.defer_in(window, |_, _, cx| cx.notify());
+            }
+            let mut b = self.bar.0.borrow_mut();
+            (b.view, b.at, b.height) = (at, self.cam.scroll[1], self.cam.height());
+        }
+        let Some(s) = self.session().cloned() else { return Vec::new() };
+        let steady = self.zoomed.is_none_or(|t| t.elapsed() >= SETTLE);
+        if steady {
+            self.zoomed = None;
+        }
+        // 两栏的图块一起排队，所以每栏各调一次时都带上另一栏。
+        let docs = [Side::Left, Side::Right].map(|x| self.shows(x).then(|| if x == Side::Left { s.left() } else { &s.right().doc }));
+        let (draws, more) = self.tiles.frame(docs, &self.cam, steady, window);
+        if more {
+            cx.defer_in(window, |_, _, cx| cx.notify());
+        }
+        let [left, right] = draws;
+        if side == Side::Left { left } else { right }
+    }
+
+    fn column(&self, side: Side, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        let selection = cx.theme().selection;
+        let mut over: Vec<(usize, Rect, Hsla)> = self.marks[side as usize].iter().map(|m| (m.page, m.rect, rgba(m.color).into())).collect();
+        if self.find.side == Some(side) {
+            let vis = self.cam.visible();
+            over.extend(self.find.hits.iter().enumerate().filter(|(_, h)| vis.contains(&h.page)).flat_map(|(i, h)| {
+                let color: Hsla = rgba(if self.find.current == Some(i) { FOUND_HERE } else { FOUND }).into();
+                h.rects.iter().map(move |r| (h.page, *r, color))
+            }));
+        }
+        if self.selection.is_some_and(|(s, _)| s == side) {
+            over.extend(self.selected().into_iter().flat_map(|(p, rects)| rects.into_iter().map(move |r| (p, r, selection.opacity(0.45)))));
+        }
+        let draw = canvas(
+            {
+                let view = view.clone();
+                move |at, window, cx| view.update(cx, |v, cx| v.prepare(side, at, window, cx))
+            },
+            move |at, pages, window, cx| {
+                let v = view.read(cx);
+                let over: Vec<_> = over.iter().filter(|o| pages.iter().any(|p| p.page == o.0)).map(|(p, r, c)| (v.on_screen(*p, *r), *c)).collect();
+                window.with_content_mask(Some(gpui_kit::ContentMask { bounds: at }), |window| {
+                    for p in &pages {
+                        p.paint(at.origin, window);
+                    }
+                    // 单独一层，保证盖在图块上面。
+                    window.paint_layer(|window| {
+                        for (r, color) in over {
+                            window.paint_quad(fill(bounds(at.origin, r), color).corner_radii(px(2.0)));
+                        }
+                    });
+                });
+            },
+        )
+        .size_full();
+        div()
+            .id(if side == Side::Left { "left" } else { "right" })
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .overflow_hidden()
+            .cursor(if self.over_link && !self.dragging { CursorStyle::PointingHand } else { CursorStyle::IBeam })
+            .on_mouse_down(MouseButton::Left, cx.listener(move |v, e, window, cx| v.mouse_down(side, e, window, cx)))
+            .on_mouse_move(cx.listener(move |v, e, _, cx| v.mouse_move(side, e, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(move |v, e, _, cx| v.mouse_up(side, e, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(move |v, e, _, cx| if v.selection.is_some_and(|(s, _)| s == side) { v.mouse_up(side, e, cx) }))
+            .on_hover(cx.listener(|v, inside: &bool, _, cx| if !inside { v.set_hover(None, cx) }))
+            .on_scroll(cx.listener(move |v, e, _, cx| v.wheel(side, e, cx)))
+            .on_pinch(cx.listener(move |v, e: &PinchEvent, _, cx| {
+                let at = v.local(side, e.position);
+                v.zoom_by(1.0 + e.delta, at, cx);
+            }))
+            .child(draw)
+    }
+
+    /// 关闭标签页前释放显存。
+    pub fn close(&mut self, window: &mut Window) {
+        self.tiles.clear(window);
+    }
+}
+
+impl Focusable for DocView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for DocView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (line, ground, muted) = (theme.border, theme.muted, theme.muted_foreground);
+        let base = div().id("doc").track_focus(&self.focus).size_full().relative().flex().bg(ground).on_key_down(cx.listener(|v, e, _, cx| v.key(e, cx)));
+        let note = |t: String| div().size_full().flex().items_center().justify_center().text_color(muted).child(t);
+        match &self.state {
+            State::Opening => return base.child(note("正在打开……".into())),
+            State::Failed(e) => return base.child(note(format!("打不开这个文件：{e}"))),
+            State::Ready(_) => {}
+        }
+        let left = self.shows(Side::Left).then(|| self.column(Side::Left, cx).into_any_element());
+        let right = self.shows(Side::Right).then(|| self.column(Side::Right, cx).into_any_element());
+        let divider = (left.is_some() && right.is_some()).then(|| div().w(px(1.0)).h_full().bg(line));
+        base.children(left)
+            .children(divider)
+            .children(right)
+            .child(div().absolute().inset_0().child(Scrollbar::vertical(&self.bar)))
+            .children(crate::card::card(self, cx))
+    }
+}
+
+/// 滚动条和相机之间的转接：滚动条直接改位置，下一帧相机照做。
+#[derive(Clone, Default)]
+struct Bar(Rc<RefCell<BarState>>);
+
+#[derive(Default)]
+struct BarState {
+    view: Bounds<Pixels>,
+    at: f32,
+    height: f32,
+    asked: Option<f32>,
+}
+
+impl ScrollbarHandle for Bar {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.0.borrow().view
+    }
+    fn offset(&self) -> Point<Pixels> {
+        gpui_kit::point(px(0.0), px(-self.0.borrow().at))
+    }
+    fn set_offset(&self, offset: Point<Pixels>) {
+        let mut b = self.0.borrow_mut();
+        b.at = -f32::from(offset.y);
+        b.asked = Some(b.at);
+    }
+    fn content_size(&self) -> gpui_kit::Size<Pixels> {
+        let b = self.0.borrow();
+        size(b.view.size.width, px(b.height))
+    }
+}
+
+/// 在自己的线程上跑会阻塞的活（网络、大文件），结果从信道取。
+pub fn blocking<T: Send + 'static>(name: &str, f: impl FnOnce() -> T + Send + 'static) -> async_channel::Receiver<T> {
+    let (tx, rx) = async_channel::bounded(1);
+    let _ = std::thread::Builder::new().name(name.into()).spawn(move || drop(tx.send_blocking(f())));
+    rx
+}
+
+fn flatten(items: &[OutlineItem], depth: usize, out: &mut Vec<TocRow>) {
+    for i in items {
+        if let Some(page) = i.page {
+            out.push(TocRow { depth, title: i.title.trim().to_string().into(), page, top: i.top });
+        }
+        flatten(&i.children, depth + 1, out);
+    }
+}

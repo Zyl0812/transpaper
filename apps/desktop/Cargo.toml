@@ -9,13 +9,17 @@ description = "双栏对照阅读器（Windows）。"
 [dependencies]
 bilingual-engine = { path = "../../crates/engine" }
 reader-core.workspace = true
-reader-rune-view.workspace = true
+gpui-kit = "1.1"
+image = { version = "0.25", default-features = false }
+smallvec = "1"
+async-channel = "2"
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
-rune = { git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae", default-features = false, features = [
-    "a11y-tree", "accessibility", "cpu-boot", "desktop-shell", "embedded-fonts", "icons", "layer-effects",
-    "native-file-dialog", "partial-damage", "png", "retained-paint", "text-edit", "tooling", "virtual-list",
-] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae", default-features = false, features = ["menu", "shell-layout"] }
-rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "892bf014b868f1ff94fcc1f7cd89a0034f00f3ae" }
+
+[dev-dependencies]
+gpui-kit = { version = "1.1", features = ["test-support"] }
+
+# DPAPI：API 密钥按当前用户加密后落盘（config.rs）。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

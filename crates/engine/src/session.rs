@@ -169,17 +169,14 @@ impl Session {
         let (p, c) = self.page(page).ok_or_else(|| Failure::Temporary("这一页还没有译好".into()))?;
         let b = &c.blocks[spot.block];
         let t = &b.targets[spot.target];
-        let source = t.from.iter().filter_map(|&k| p.units[b.unit].sentences.get(k)).map(|s| s.text.as_str()).collect::<Vec<_>>().join(" ");
+        let source = align::source_text(&p, &c, spot);
         let provider = self.inner.provider.read().unwrap_or_else(|e| e.into_inner()).clone();
         let key = cache::card_key(&provider.model, &source, picked, picked_is_source);
         if let Some(card) = self.inner.cache.card(&key) {
             return Ok(card);
         }
         let answer = provider.ask(translate::lookup::SYSTEM, &translate::lookup::request(&source, &t.text, picked, picked_is_source))?;
-        let mut card = translate::lookup::parse(&answer);
-        if picked_is_source {
-            card.source = picked.to_string();
-        }
+        let card = translate::lookup::parse(&answer);
         if card.meaning.is_empty() && card.context.is_empty() {
             return Err(Failure::Temporary("模型没有按格式回答，请再试一次".into()));
         }

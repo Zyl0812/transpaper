@@ -175,7 +175,7 @@ pub mod lookup {
 
     pub const SYSTEM: &str = "你是双语阅读助手。用户在论文的一句话里选中了一个词或短语。\n\
 只按下面的格式输出，每项一行，不要多余内容：\n\
-原词: 英文原句中与所选内容对应的连续片段，逐字照抄原句，不改大小写和词形；没有对应就写“无”\n\
+对应: 另一种语言那句里与所选内容对应的连续片段（选中文就抄英文，选英文就抄中文），逐字照抄，不改大小写和词形；没有对应就写“无”\n\
 音标: 英文词的国际音标；短语可省略\n\
 词性: 如 n. / v. / adj.；短语写 phr.\n\
 释义: 该词或短语的常用中文释义，一行以内\n\
@@ -187,8 +187,8 @@ pub mod lookup {
 
     #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct Card {
-        /// 英文原句里对应的片段（模型给出的写法）。
-        pub source: String,
+        /// 另一栏那句里对应的片段（模型给出的写法）。
+        pub counterpart: String,
         pub phonetic: String,
         pub class: String,
         pub meaning: String,
@@ -200,8 +200,8 @@ pub mod lookup {
         let mut open: Option<usize> = None;
         for line in without_thoughts(answer).lines().map(str::trim).filter(|l| !l.is_empty()) {
             let line = line.trim_start_matches(['-', '*', ' ']);
-            let field = ["原词", "音标", "词性", "释义", "语境"].iter().position(|k| line.trim_start_matches('*').starts_with(k));
-            let slots = [&mut card.source, &mut card.phonetic, &mut card.class, &mut card.meaning, &mut card.context];
+            let field = ["对应", "音标", "词性", "释义", "语境"].iter().position(|k| line.trim_start_matches('*').starts_with(k));
+            let slots = [&mut card.counterpart, &mut card.phonetic, &mut card.class, &mut card.meaning, &mut card.context];
             match field {
                 Some(i) => {
                     let value = line.split_once([':', '：']).map_or("", |(_, v)| v).trim_matches(['*', ' ']);
@@ -219,8 +219,8 @@ pub mod lookup {
                 }
             }
         }
-        if matches!(card.source.as_str(), "无" | "None" | "none") {
-            card.source.clear();
+        if matches!(card.counterpart.as_str(), "无" | "None" | "none") {
+            card.counterpart.clear();
         }
         card
     }

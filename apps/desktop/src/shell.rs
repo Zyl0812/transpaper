@@ -1,0 +1,372 @@
+//! 窗口外壳：标签栏、工具栏、目录与搜索抽屉、开始页。
+
+use crate::brand;
+use crate::config::Config;
+use crate::doc_view::{Columns, DocView, Side, State};
+use bilingual_engine::provider::{Failure, Provider};
+use bilingual_engine::session::Status;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Selectable, Sizable, StyledExt, TitleBar, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, Context, Entity, ExternalPaths, Global, PathPromptOptions, SharedString, WeakEntity, Window, actions, div, px};
+use std::path::PathBuf;
+
+actions!(reader, [Open, CloseTab, Search, Settings, ZoomIn, ZoomOut, FitWidth, Copy, NextHit, PrevHit]);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Drawer {
+    Outline,
+    Find,
+}
+
+pub struct Shell {
+    docs: Vec<Entity<DocView>>,
+    active: usize,
+    drawer: Option<Drawer>,
+    find: Entity<InputState>,
+    focus: gpui_kit::FocusHandle,
+}
+
+/// 整个应用只有一份的东西。
+struct Shared {
+    config: Config,
+    shell: WeakEntity<Shell>,
+}
+
+impl Global for Shared {}
+
+impl Shell {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Shell {
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder("在文档中搜索"));
+        cx.subscribe_in(&find, window, |s, input, e: &InputEvent, _, cx| {
+            if let InputEvent::PressEnter { shift, .. } = e
+                && let Some(doc) = s.doc()
+            {
+                let query = input.read(cx).value();
+                // 同一个词再按回车就跳到下一处。
+                doc.update(cx, |d, cx| if d.find.query == query.trim() { d.step_hit(!shift, cx) } else { d.search(&query, cx) });
+            }
+        })
+        .detach();
+        cx.set_global(Shared { config: Config::load(), shell: cx.weak_entity() });
+        Shell { docs: Vec::new(), active: 0, drawer: None, find, focus: cx.focus_handle() }
+    }
+
+    pub fn config(cx: &App) -> &Config {
+        &cx.global::<Shared>().config
+    }
+
+    /// 保存模型设置，所有打开的文档换用新模型。
+    pub fn set_provider(p: Provider, cx: &mut App) {
+        let g = cx.global_mut::<Shared>();
+        g.config.provider = p;
+        g.config.save();
+        let shell = g.shell.clone();
+        let _ = shell.update(cx, |s, cx| s.docs.clone().iter().for_each(|d| Self::refresh(d, cx)));
+    }
+
+    fn refresh(doc: &Entity<DocView>, cx: &mut Context<Self>) {
+        let p = Self::config(cx).provider.clone();
+        doc.update(cx, |d, cx| {
+            if let Some(s) = d.session() {
+                s.set_provider(p);
+            }
+            d.want();
+            cx.notify();
+        });
+    }
+
+    pub fn doc(&self) -> Option<Entity<DocView>> {
+        self.docs.get(self.active).cloned()
+    }
+
+    pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        if let Some(i) = self.docs.iter().position(|d| d.read(cx).path == path) {
+            return self.activate(i, window, cx);
+        }
+        cx.global_mut::<Shared>().config.opened(&path);
+        let provider = Self::config(cx).provider.clone();
+        let doc = cx.new(|cx| DocView::new(&path, provider, cx));
+        cx.observe(&doc, |_, _, cx| cx.notify()).detach();
+        self.docs.push(doc);
+        self.activate(self.docs.len() - 1, window, cx);
+    }
+
+    fn activate(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(d) = self.docs.get(i) {
+            self.active = i;
+            window.focus(&gpui_kit::Focusable::focus_handle(d.read(cx), cx), cx);
+            d.read(cx).want();
+            cx.notify();
+        }
+    }
+
+    fn close(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if i >= self.docs.len() {
+            return;
+        }
+        self.docs.remove(i).update(cx, |d, _| d.close(window));
+        if self.active > i || self.active >= self.docs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        cx.notify();
+    }
+
+    fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("打开 PDF".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let _ = this.update_in(cx, |s, window, cx| paths.into_iter().filter(|p| is_pdf(p)).for_each(|p| s.open(p, window, cx)));
+        })
+        .detach();
+    }
+
+    fn toggle(&mut self, d: Drawer, window: &mut Window, cx: &mut Context<Self>) {
+        self.drawer = if self.drawer == Some(d) { None } else { Some(d) };
+        if self.drawer == Some(Drawer::Find) {
+            self.find.update(cx, |f, cx| f.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn with(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut DocView, &mut Context<DocView>)) {
+        if let Some(d) = self.doc() {
+            d.update(cx, f);
+        }
+    }
+
+    // ---- 画 ----
+
+    fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs = self.docs.iter().enumerate().map(|(i, d)| {
+            let close = Button::new(("close", i)).ghost().xsmall().icon(IconName::Close).tooltip("关闭").on_click(cx.listener(move |s, _, window, cx| {
+                cx.stop_propagation();
+                s.close(i, window, cx);
+            }));
+            Tab::new().label(d.read(cx).title.clone()).suffix(div().pr_1().child(close))
+        });
+        TabBar::new("tabs")
+            .selected_index(self.active)
+            .max_width(px(220.0))
+            .children(tabs.collect::<Vec<_>>())
+            .suffix(h_flex().px_1().child(Button::new("open").ghost().small().icon(IconName::Plus).tooltip("打开 PDF（Ctrl+O）").on_click(cx.listener(|s, _, window, cx| s.pick_files(window, cx)))))
+            .on_click(cx.listener(|s, i: &usize, window, cx| s.activate(*i, window, cx)))
+            .on_reorder({
+                let this = cx.entity();
+                move |from, to, _, cx| {
+                    this.update(cx, |s, cx| {
+                        let d = s.docs.remove(from);
+                        s.docs.insert(to.min(s.docs.len()), d);
+                        s.active = to;
+                        cx.notify();
+                    })
+                }
+            })
+    }
+
+    fn toolbar(&self, doc: &Entity<DocView>, cx: &mut Context<Self>) -> impl IntoElement {
+        let d = doc.read(cx);
+        let (page, pages, zoom, columns) = (d.cam.current() + 1, d.cam.len(), d.cam.zoom, d.columns);
+        let fit = d.cam.fit;
+        let muted = cx.theme().muted_foreground;
+        let button = |id: &'static str, icon: IconName, tip: &'static str| Button::new(id).ghost().small().icon(icon).tooltip(tip);
+        let column = |id: &'static str, icon: IconName, tip: &'static str, c: Columns, cx: &mut Context<Self>| button(id, icon, tip).selected(columns == c).on_click(cx.listener(move |s, _, _, cx| s.with(cx, |d, cx| d.set_columns(c, cx))));
+        let label = |t: String| div().text_sm().text_color(muted).px_1().child(t);
+        h_flex()
+            .h(px(40.0))
+            .px_2()
+            .gap_0p5()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(button("outline", IconName::Menu, "目录").selected(self.drawer == Some(Drawer::Outline)).on_click(cx.listener(|s, _, window, cx| s.toggle(Drawer::Outline, window, cx))))
+            .child(button("search", IconName::Search, "搜索（Ctrl+F）").selected(self.drawer == Some(Drawer::Find)).on_click(cx.listener(|s, _, window, cx| s.toggle(Drawer::Find, window, cx))))
+            .child(label(if pages > 0 { format!("{page} / {pages}") } else { String::new() }))
+            .child(button("zoom-out", IconName::Minus, "缩小（Ctrl+-）").on_click(cx.listener(|s, _, _, cx| s.with(cx, |d, cx| d.zoom_step(false, cx)))))
+            .child(label(format!("{:.0}%", zoom * 100.0)))
+            .child(button("zoom-in", IconName::Plus, "放大（Ctrl+=）").on_click(cx.listener(|s, _, _, cx| s.with(cx, |d, cx| d.zoom_step(true, cx)))))
+            .child(button("fit", IconName::Maximize, "适合栏宽（Ctrl+0）").selected(fit).on_click(cx.listener(|s, _, _, cx| s.with(cx, DocView::fit_width))))
+            .child(div().flex_1())
+            .children(self.status(doc, cx))
+            .child(column("only-left", IconName::PanelLeft, "只看原文", Columns::Only(Side::Left), cx))
+            .child(column("both", IconName::BookOpen, "双栏对照", Columns::Both, cx))
+            .child(column("only-right", IconName::PanelRight, "只看译文", Columns::Only(Side::Right), cx))
+            .child(button("settings", IconName::Settings, "翻译模型（Ctrl+,）").on_click(|_, window, cx| crate::settings::open(window, cx)))
+    }
+
+    /// 当前页翻译到哪了。
+    fn status(&self, doc: &Entity<DocView>, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
+        let (text, color, action): (SharedString, _, Option<Button>) = match doc.read(cx).status()? {
+            Status::Waiting => ("正在分析版面……".into(), muted, None),
+            Status::Working(done, all) => (format!("翻译中 {done} / {all} 段").into(), muted, None),
+            Status::Done | Status::Empty { scan: false } => return None,
+            Status::Empty { scan: true } => ("扫描页，没有可翻译的文字".into(), muted, None),
+            Status::Failed(Failure::Unconfigured) => ("还没有配置翻译模型".into(), muted, Some(Button::new("setup").label("配置").on_click(|_, window, cx| crate::settings::open(window, cx)))),
+            Status::Failed(f) => (f.to_string().into(), danger, Some(Button::new("retry").label("重试").on_click(cx.listener(|s, _, _, cx| if let Some(d) = s.doc() { Self::refresh(&d, cx) })))),
+        };
+        Some(h_flex().gap_2().px_2().min_w_0().child(div().text_sm().text_color(color).truncate().max_w(px(420.0)).child(text)).children(action.map(|b| b.xsmall().outline())))
+    }
+
+    fn outline(&self, doc: &Entity<DocView>, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let theme = cx.theme();
+        let (muted, hover, on) = (theme.muted_foreground, theme.accent, theme.secondary);
+        let d = doc.read(cx);
+        if d.outline.is_empty() {
+            return div().p_4().text_sm().text_color(muted).child("这份文档没有目录").into_any_element();
+        }
+        let here = d.cam.current();
+        let current = d.outline.iter().rposition(|r| r.page <= here);
+        let rows: Vec<_> = d
+            .outline
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let (page, top) = (r.page, r.top);
+                h_flex()
+                    .id(("toc", i))
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .gap_2()
+                    .pl(px(8.0 + 12.0 * r.depth as f32))
+                    .rounded_md()
+                    .text_sm()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(hover))
+                    .when(current == Some(i), |s| s.bg(on))
+                    .child(div().flex_1().min_w_0().truncate().child(r.title.clone()))
+                    .child(div().text_xs().text_color(muted).child((page + 1).to_string()))
+                    .on_click(cx.listener(move |s, _, _, cx| s.with(cx, |d, cx| d.go_to(page, top, cx))))
+            })
+            .collect();
+        v_flex().id("toc-list").size_full().p_2().gap_0p5().overflow_y_scroll().children(rows).into_any_element()
+    }
+
+    fn finder(&self, doc: &Entity<DocView>, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let f = &doc.read(cx).find;
+        let state = match f.current {
+            _ if f.query.is_empty() => "回车搜索。查中文搜译文，查英文搜原文。".to_string(),
+            Some(i) => format!("第 {} 处，共 {} 处{}", i + 1, f.hits.len(), if f.done { "" } else { "……" }),
+            None if f.done => "没有找到".into(),
+            None => "正在搜索……".into(),
+        };
+        v_flex()
+            .p_3()
+            .gap_2()
+            .child(Input::new(&self.find).cleanable(true))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(div().flex_1().text_xs().text_color(cx.theme().muted_foreground).child(state))
+                    .child(Button::new("prev").ghost().xsmall().icon(IconName::ChevronUp).tooltip("上一处（Shift+F3）").on_click(cx.listener(|s, _, _, cx| s.with(cx, |d, cx| d.step_hit(false, cx)))))
+                    .child(Button::new("next").ghost().xsmall().icon(IconName::ChevronDown).tooltip("下一处（F3）").on_click(cx.listener(|s, _, _, cx| s.with(cx, |d, cx| d.step_hit(true, cx))))),
+            )
+            .into_any_element()
+    }
+
+    fn start(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (muted, hover) = (theme.muted_foreground, theme.accent);
+        let config = Self::config(cx);
+        let configured = config.provider.configured();
+        let recent: Vec<_> = config
+            .recent
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let name = p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let folder = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+                let path = p.clone();
+                h_flex()
+                    .id(("recent", i))
+                    .w_full()
+                    .px_3()
+                    .py_1p5()
+                    .gap_3()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(hover))
+                    .child(Icon::new(IconName::FileText).text_color(muted).small())
+                    .child(div().text_sm().truncate().max_w(px(280.0)).child(name))
+                    .child(div().flex_1().min_w_0().text_xs().text_color(muted).truncate().child(folder))
+                    .on_click(cx.listener(move |s, _, window, cx| s.open(path.clone(), window, cx)))
+            })
+            .collect();
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_5()
+            .child(Icon::new(IconName::BookOpen).size(px(40.0)).text_color(muted))
+            .child(div().text_color(muted).child("打开一篇英文 PDF，右栏显示保留版式的中文译文"))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(Button::new("start-open").primary().label("打开 PDF").on_click(cx.listener(|s, _, window, cx| s.pick_files(window, cx))))
+                    .children((!configured).then(|| Button::new("start-setup").outline().label("配置翻译模型").on_click(|_, window, cx| crate::settings::open(window, cx)))),
+            )
+            .children((!recent.is_empty()).then(|| {
+                v_flex().w(px(560.0)).child(div().px_3().pb_1().text_xs().font_semibold().text_color(muted).child("最近打开")).child(v_flex().id("recents").max_h(px(320.0)).overflow_y_scroll().children(recent))
+            }))
+    }
+}
+
+fn is_pdf(p: &std::path::Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+}
+
+impl Render for Shell {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let doc = self.doc();
+        let title = match &doc {
+            Some(_) => self.tabs(cx).into_any_element(),
+            None => div().text_sm().child(brand::NAME).into_any_element(),
+        };
+        let main = match &doc {
+            None => self.start(cx).into_any_element(),
+            Some(d) => {
+                let ready = matches!(d.read(cx).state, State::Ready(_));
+                let drawer = self.drawer.filter(|_| ready).map(|x| {
+                    let body = if x == Drawer::Outline { self.outline(d, cx) } else { self.finder(d, cx) };
+                    div().w(px(260.0)).h_full().flex_shrink_0().border_r_1().border_color(cx.theme().border).child(body)
+                });
+                v_flex()
+                    .size_full()
+                    .min_h_0()
+                    .child(self.toolbar(d, cx))
+                    .child(h_flex().flex_1().min_h_0().w_full().items_start().children(drawer).child(div().flex_1().h_full().min_w_0().child(d.clone())))
+                    .into_any_element()
+            }
+        };
+        v_flex()
+            .id("shell")
+            .key_context("Reader")
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .on_action(cx.listener(|s, _: &Open, window, cx| s.pick_files(window, cx)))
+            .on_action(cx.listener(|s, _: &CloseTab, window, cx| s.close(s.active, window, cx)))
+            .on_action(cx.listener(|s, _: &Search, window, cx| {
+                s.drawer = None;
+                s.toggle(Drawer::Find, window, cx);
+            }))
+            .on_action(|_: &Settings, window, cx| crate::settings::open(window, cx))
+            .on_action(cx.listener(|s, _: &ZoomIn, _, cx| s.with(cx, |d, cx| d.zoom_step(true, cx))))
+            .on_action(cx.listener(|s, _: &ZoomOut, _, cx| s.with(cx, |d, cx| d.zoom_step(false, cx))))
+            .on_action(cx.listener(|s, _: &FitWidth, _, cx| s.with(cx, DocView::fit_width)))
+            .on_action(cx.listener(|s, _: &NextHit, _, cx| s.with(cx, |d, cx| d.step_hit(true, cx))))
+            .on_action(cx.listener(|s, _: &PrevHit, _, cx| s.with(cx, |d, cx| d.step_hit(false, cx))))
+            .on_action(cx.listener(|s, _: &Copy, _, cx| s.with(cx, |d, cx| d.copy(cx))))
+            .on_drop(cx.listener(|s, files: &ExternalPaths, window, cx| {
+                for p in files.paths().iter().filter(|p| is_pdf(p)) {
+                    s.open(p.clone(), window, cx);
+                }
+            }))
+            .child(TitleBar::new().child(title))
+            .child(div().flex_1().min_h_0().w_full().child(main))
+    }
+}

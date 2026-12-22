@@ -114,6 +114,25 @@ pub fn phrase_rects(page: &Page, c: &Composed, s: Spot, phrase: &str) -> Vec<Rec
     t.from.iter().filter_map(|&k| u.sentences.get(k)).find_map(|x| find(x, phrase)).map(|chars| char_rects(page, &chars)).unwrap_or_default()
 }
 
+/// 这句译文对应的原文，公式仍是占位符。
+pub fn source_text(page: &Page, c: &Composed, s: Spot) -> String {
+    let Some(b) = c.blocks.get(s.block) else { return String::new() };
+    let u = &page.units[b.unit];
+    b.targets.get(s.target).map(|t| t.from.iter().filter_map(|&k| u.sentences.get(k)).map(|x| x.text.as_str()).collect::<Vec<_>>().join(" ")).unwrap_or_default()
+}
+
+/// 模型给出的译文片段在右栏的位置（在左栏划词时用）。
+pub fn target_phrase_rects(c: &Composed, s: Spot, phrase: &str) -> Vec<Rect> {
+    let Some(b) = c.blocks.get(s.block) else { return Vec::new() };
+    let placed: Vec<(&Placed, char)> = b.set.placed.iter().filter(|p| p.target == s.target).filter_map(|p| if let Ink::Char(c, _) = p.ink { Some((p, c)) } else { None }).filter(|(_, c)| c.is_alphanumeric()).collect();
+    let needle: Vec<char> = phrase.chars().filter(|c| c.is_alphanumeric()).collect();
+    if needle.is_empty() || needle.len() > placed.len() {
+        return Vec::new();
+    }
+    let hit = placed.windows(needle.len()).position(|w| w.iter().zip(&needle).all(|(a, b)| a.1.eq_ignore_ascii_case(b)));
+    hit.map(|i| rows(placed[i..i + needle.len()].iter().map(|p| p.0), b.set.size)).unwrap_or_default()
+}
+
 fn find(s: &Sentence, phrase: &str) -> Option<Vec<usize>> {
     // 只比较字母数字，记下每个字母数字在句中的位置。
     let hay: Vec<(char, usize)> = s.text.chars().enumerate().filter(|(_, c)| c.is_alphanumeric()).flat_map(|(i, c)| c.to_lowercase().map(move |c| (c, i))).collect();
