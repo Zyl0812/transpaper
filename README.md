@@ -8,8 +8,7 @@
     <a href="#致谢">致谢</a> ·
     <a href="#快速开始">快速开始</a> ·
     <a href="#常用操作">常用操作</a> ·
-    <a href="#cli-与-mcp给-agent-使用">CLI 与 MCP</a> ·
-    <a href="#从源码构建">从源码构建</a>
+    <a href="#cli-与-mcp给-agent-使用">CLI 与 MCP</a>
   </p>
 </div>
 
@@ -17,15 +16,13 @@
   <img src="docs/screenshot.png" alt="TransPaper 双栏对照阅读界面（示例论文：Attention Is All You Need）" width="100%">
 </p>
 
-> 首版专注于 **Windows 平台、英译中** 阅读体验。
-
 ---
 
 ## 致谢
 
 TransPaper 得以快速实现并保持轻量、原生体验，离不开以下优秀的开源项目，在此由衷感谢：
 
-- **[Darkline](https://github.com/anomalyco/darkline)**：本项目以 Git 子模块（固定提交、未作修改）直接集成了 Darkline 的 PDF 解析、渲染、版面分析、OCR 与 MCP 基础设施，是 TransPaper 的核心基石。
+- **[Darkline](https://github.com/anomalyco/darkline)**：基于 Darkline 的 PDF 解析、渲染、版面分析、OCR 与 MCP 基础设施构建，为 TransPaper 提供了稳定高效的底层能力。
 - **[GPUI Kit](https://github.com/longbridge/gpui-kit)**：提供了高性能、原生流畅的桌面 UI 框架与组件体系，让 Windows 端双栏 PDF 阅读与交互得以优雅实现。
 - **[Lucide](https://lucide.dev/)**：`apps/desktop/icons` 中的 `highlighter.svg` 与 `book-marked.svg` 图标源自 Lucide（ISC 许可）。
 
@@ -47,10 +44,9 @@ TransPaper 得以快速实现并保持轻量、原生体验，离不开以下优
 
 ### 1. 下载与配置
 
-1. 前往 [Releases](https://github.com/Zyl0812/transpaper/releases/latest) 下载 `transpaper-v0.1.0-windows-x86_64.zip` 并解压。
-2. 运行 `transpaper.exe`，在**设置**中填写翻译接口：支持任意 OpenAI 兼容服务（本地 Ollama 可填 `http://localhost:11434/v1`）。
-3. （可选）在设置中点击**设为默认**，然后在打开的 Windows 系统设置里将 `.pdf` 默认应用设为 TransPaper，之后双击 PDF 即可直接用 TransPaper 打开。
-   > 如果移动了程序所在目录，重新点一次「设为默认」即可更新关联。
+1. 前往 [Releases](https://github.com/Zyl0812/transpaper/releases/latest) 下载并运行安装程序（`*-setup.exe`，无需管理员权限）；也提供免安装便携版（`.zip`）。
+2. 启动后在**设置**中填写 OpenAI 兼容翻译接口。
+3. （可选）在**设置**中点击**设为默认**，在系统设置里将 `.pdf` 默认应用选为 TransPaper，之后即可双击直接打开。
 
 ### 2. 从浏览器一键打开
 
@@ -116,53 +112,9 @@ transpaper-cli annotate --document paper.pdf --page 3 --quote "identity mapping"
 
 ---
 
-## 从源码构建
-
-### 环境要求
-
-- `rustup`（工具链版本由 [rust-toolchain.toml](rust-toolchain.toml) 固定）
-- Visual Studio 生成工具（C++ 桌面开发）
-- CMake 与 NASM
-
-### 编译命令
-
-```sh
-git clone --recurse-submodules https://github.com/Zyl0812/transpaper.git
-cd transpaper
-
-# 构建桌面阅读器
-cargo build --release -p transpaper-desktop
-target/release/transpaper.exe paper.pdf
-
-# 构建命令行与 MCP 服务端
-cargo build --release -p transpaper-cli
-```
-
-> 发布构建可使用 `cargo build --profile dist -p transpaper-desktop -p transpaper-cli`（启用 Thin LTO）。
-
-### 代码结构
-
-- `crates/engine`：无界面核心引擎（文本切分、公式识别、翻译、排版、页面合成、双语对齐、缓存）。
-- `crates/library`：设置、批注、生词本与导出逻辑，桌面端与命令行共用。
-- `apps/desktop`：基于 GPUI Kit 的 Windows 桌面界面。
-- `apps/cli`：命令行与 MCP 服务端（功能统一注册在 `tools.rs`；排查版面可用 `transpaper-cli page paper.pdf 3 -o out --mark 200,300`）。
-- `extension`：Chrome 浏览器扩展。
-- `apps/desktop/icons`：`logo.svg` 为单色线稿；`app*.svg` 对应合成 `app.ico` 的三种尺寸档位（48+、32/40、24 以下）。
-
----
-
-## 已知限制
-
-- 文件识别基于内容哈希：改名、移动、复制都不受影响，但如果用其他软件标注或编辑并重新保存，会被视为新文件，译文与批注需要重新生成。
-- 公式识别基于字体、符号和上下标规则而非模型：偶尔会出现漏识别，或将部分短语误判为公式而保留原文。
-- 表格、插图、代码、伪代码和参考文献条目保持原文不翻译。
-- 跨页句子按页边界断开翻译。
-
----
-
 ## 许可
 
-本项目自身许可暂未确定。主要依赖许可如下：
+本项目采用 [MIT 许可证](LICENSE) 开源。主要依赖许可如下：
 
 - [Darkline](https://github.com/anomalyco/darkline)：MIT 或 Apache-2.0
 - [GPUI Kit](https://github.com/longbridge/gpui-kit)：Apache-2.0
