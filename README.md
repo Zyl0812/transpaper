@@ -11,7 +11,7 @@ PDF 解析、渲染、版面分析和 OCR 来自 [Darkline](https://github.com/a
 需要 rustup、Visual Studio 生成工具（C++）、CMake 和 NASM。工具链版本由 `rust-toolchain.toml` 固定。
 
 ```sh
-git clone --recurse-submodules <仓库地址>
+git clone --recurse-submodules https://github.com/Zyl0812/transpaper.git
 cargo build --release -p transpaper-desktop
 target/release/transpaper.exe paper.pdf
 ```
