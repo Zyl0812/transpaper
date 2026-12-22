@@ -3,7 +3,8 @@
 use crate::compose::Composed;
 use crate::segment::{Page, Sentence, extent};
 use crate::typeset::{Ink, Placed};
-use reader_core::{Point, Rect};
+use reader_core::{Point, Rect, TextPage};
+use std::ops::Range;
 
 /// 一页里的一句译文。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -156,4 +157,17 @@ fn find(s: &Sentence, phrase: &str) -> Option<Vec<usize>> {
     let best = std::iter::once(first).chain(found).find(|&i| whole(hay[i].1, hay[i + needle.len() - 1].1)).unwrap_or(first);
     let (a, b) = (hay[best].1, hay[best + needle.len() - 1].1);
     Some(s.map[a..=b].iter().filter_map(|m| *m).collect())
+}
+
+/// 把英文选区补齐到整词：拖动时差一两个字母是常事，半个词查不出释义。
+/// 两头的词选中过半才补全，只蹭到一点的去掉；整个选区都在一个词里时总是补全。
+pub fn whole_words(tp: &TextPage, sel: Range<usize>) -> Range<usize> {
+    let letter = |i: usize| tp.chars.get(i).is_some_and(|c| c.c.is_alphanumeric());
+    let around = |i: usize| {
+        (i > 0 && letter(i - 1) && letter(i)).then(|| ((0..i).rev().take_while(|&k| letter(k)).last().unwrap_or(i), (i..).take_while(|&k| letter(k)).last().map_or(i, |k| k + 1)))
+    };
+    let (head, tail) = (around(sel.start), around(sel.end));
+    let start = head.map_or(sel.start, |(s, e)| if sel.end <= e || (e - sel.start) * 2 >= e - s { s } else { e });
+    let end = tail.map_or(sel.end, |(s, e)| if sel.start >= s || (sel.end - s) * 2 >= e - s { e } else { s });
+    if (start..end).any(letter) { start..end } else { head.map_or(sel.start, |w| w.0)..tail.map_or(sel.end, |w| w.1) }
 }

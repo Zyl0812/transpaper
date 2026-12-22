@@ -509,8 +509,11 @@ fn unit(tp: &TextPage, kind: Kind, lines: &[Line]) -> Option<Unit> {
     if first.quad.direction().x < 0.98 {
         return None;
     }
-    // 全大写的单行（“1 INTRODUCTION”“ABSTRACT”）是小型大写排的标题，版面分析常当成正文。
-    let capitals = lines.iter().flat_map(|l| &l.chars).map(|&i| tp.chars[i].c).filter(|c| c.is_alphabetic()).all(char::is_uppercase);
+    // 小型大写排的单行（“1 INTRODUCTION”“ABSTRACT”）是标题，版面分析常当成正文。
+    // 要求字母有大小两种字号：图里的“VGG-19”“BERT”也全是大写，但只有一种。
+    let letters = || lines.iter().flat_map(|l| &l.chars).map(|&i| &tp.chars[i]).filter(|c| c.c.is_alphabetic());
+    let (small, large) = letters().fold((f32::INFINITY, 0.0f32), |(a, b), c| (a.min(c.size), b.max(c.size)));
+    let capitals = letters().all(|c| c.c.is_uppercase()) && small < 0.9 * large;
     let kind = if kind == Kind::Body && lines.len() == 1 && capitals { Kind::Heading } else { kind };
     let mut formulas: Vec<Formula> = Vec::new();
     let mut pieces: Vec<Piece> = Vec::new();

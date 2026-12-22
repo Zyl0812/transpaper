@@ -6,11 +6,11 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Bounds, Context, Div, Pixels, SharedString, anchored, deferred, div, point, px};
+use gpui_kit::{Anchor, AnyElement, App, Bounds, Context, Div, Pixels, SharedString, anchored, deferred, div, point, px};
 
-/// 挂在 `at` 下方，靠窗口边缘时自动挪进来。
+/// 挂在 `at` 下方，下面放不下就翻到上方，不盖住 `at` 本身。
 fn float(at: Bounds<Pixels>, body: impl IntoElement) -> AnyElement {
-    deferred(anchored().position(at.bottom_left() + point(px(0.0), px(8.0))).snap_to_window_with_margin(px(8.0)).child(body)).with_priority(1).into_any_element()
+    deferred(anchored().attach(at, Anchor::BottomLeft).offset(point(px(0.0), px(8.0))).snap_to_window_with_margin(px(8.0)).child(body)).with_priority(1).into_any_element()
 }
 
 fn panel(cx: &App) -> Div {
@@ -26,10 +26,10 @@ pub fn card(v: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
     if let Some(p) = &v.picked {
         let body = v_flex().w(px(320.0)).p_3().gap_2p5().children(content(p, cx));
         // 卡片里的点击不能落到下面的页面上，否则一点就清掉选区。
-        return Some(float(v.window_rect(p.side, p.page, p.at), panel(cx).id("card").on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(body)));
+        return Some(float(v.window_rect(p.side, p.page, p.at)?, panel(cx).id("card").on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(body)));
     }
     let (page, rect, full) = v.cut()?;
-    let at = v.window_rect(Side::Right, page, rect);
+    let at = v.window_rect(Side::Right, page, rect)?;
     Some(float(at, panel(cx).max_w(at.size.width.max(px(360.0))).p_3().text_sm().child(full)))
 }
 
@@ -61,7 +61,7 @@ fn content(p: &Picked, cx: &mut Context<DocView>) -> Vec<AnyElement> {
                 out.push(div().text_xs().text_color(cx.theme().muted_foreground).child(sound).into_any_element());
             }
             for (label, value) in [("对应", other), ("释义", &c.meaning), ("在这句话里", &c.context)] {
-                if !value.is_empty() {
+                if !value.is_empty() && !(label == "释义" && value == other) {
                     out.push(line(label, value.clone(), cx).into_any_element());
                 }
             }

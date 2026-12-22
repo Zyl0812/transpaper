@@ -13,7 +13,7 @@ use gpui_kit::{
     App, Bounds, ClipboardItem, Context, CursorStyle, FocusHandle, Focusable, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels,
     Point, ScrollDelta, ScrollEvent, SharedString, Window, canvas, div, fill, px, rgba, size,
 };
-use reader_core::{CancelToken, Document, Granularity, LinkTarget, OutlineItem, Rect, SearchHit, SearchOptions, Selection};
+use reader_core::{CancelToken, Document, Granularity, LinkTarget, OutlineItem, Rect, SearchHit, SearchOptions, Selection, TextPos};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -297,7 +297,8 @@ impl DocView {
         }
         if e.modifiers.control {
             let dy = match e.delta {
-                ScrollDelta::Lines(d) => d.y * 0.1,
+                // 滚轮一格是 3 行，合 15%。
+                ScrollDelta::Lines(d) => d.y * 0.05,
                 ScrollDelta::Pixels(d) => f32::from(d.y) / 300.0,
             };
             return self.zoom_by((1.0 + dy).clamp(0.5, 2.0), self.local(side, e.position), cx);
@@ -340,9 +341,10 @@ impl DocView {
         [f32::from(p.x - o.x), f32::from(p.y - o.y)]
     }
 
-    /// 页面上一块矩形现在在窗口里的位置。
-    pub fn window_rect(&self, side: Side, page: usize, r: Rect) -> Bounds<Pixels> {
-        bounds(self.origin[side as usize], self.on_screen(page, r))
+    /// 页面上一块矩形现在在窗口里的位置；滚出这一栏的视野时没有。
+    pub fn window_rect(&self, side: Side, page: usize, r: Rect) -> Option<Bounds<Pixels>> {
+        let (on, [w, h]) = (self.on_screen(page, r), self.cam.viewport);
+        (on.x1 > 0.0 && on.x0 < w && on.y1 > 0.0 && on.y0 < h).then(|| bounds(self.origin[side as usize], on))
     }
 
     fn on_screen(&self, page: usize, r: Rect) -> Rect {
@@ -423,9 +425,20 @@ impl DocView {
                 self.follow(target, cx);
             }
         } else {
+            self.round_to_words();
             self.pick(cx);
         }
         cx.notify();
+    }
+
+    /// 英文按字符拖出来的选区补齐到整词。中文没有词边界，照原样。
+    fn round_to_words(&mut self) {
+        let Some((Side::Left, sel)) = self.selection.filter(|(_, s)| s.granularity == Granularity::Char) else { return };
+        let (a, b) = sel.range();
+        let Some(tp) = self.doc(Side::Left).filter(|_| a.page == b.page).and_then(|d| d.text_page(a.page).ok()) else { return };
+        let r = align::whole_words(&tp, a.index..b.index);
+        let start = TextPos { index: r.start, ..a };
+        self.selection = Some((Side::Left, Selection { anchor_start: start, anchor_end: start, focus: TextPos { index: r.end, ..b }, ..sel }));
     }
 
     fn link(&self, side: Side, at: [f32; 2]) -> Option<LinkTarget> {
