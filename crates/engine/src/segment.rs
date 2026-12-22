@@ -156,13 +156,23 @@ pub fn page(doc: &Document, page: usize, survey: &Survey, cancel: &CancelToken) 
             }
         }
     }
+    // 没有标点的一两个词自成一行，又不和任何一栏正文的左边对齐：插图、表格里漏网的标签。
+    let lefts: Vec<f32> = units.iter().filter(|u| u.lines.len() > 2).map(|u| u.rect.x0).collect();
+    units.retain(|u| {
+        let words = u.sentences.iter().map(|s| s.text.split_whitespace().count()).sum::<usize>();
+        let open = u.sentences.last().is_some_and(|s| !s.text.ends_with(['.', ':', '?', '!', ';']));
+        !(u.kind == Kind::Body && u.lines.len() == 1 && words <= 4 && open) || lefts.iter().any(|x| (x - u.rect.x0).abs() < 3.0)
+    });
     boxes.extend(flow.left_out.iter().filter(|s| s.page == page).map(|s| s.rect));
     boxes.extend(text.lines.iter().map(|l| l.bbox));
     boxes.extend(content.images.iter().map(|q| q.bbox()));
     boxes.extend(content.rules.iter().copied());
     let bottom = boxes.iter().map(|b| b.y1).fold(0.0, f32::max);
     for u in &mut units {
-        u.floor = boxes.iter().filter(|b| b.y0 >= u.rect.y1 - 1.0 && b.x0 < u.rect.x1 - 1.0 && b.x1 > u.rect.x0 + 1.0).map(|b| b.y0).fold(bottom, f32::min).max(u.rect.y1);
+        // 跨栏的段落只看最后一栏那几行下面有多少空白。
+        let last = u.lines.iter().rposition(|l| l.baseline > u.lines[u.lines.len() - 1].baseline).map_or(0, |i| i + 1);
+        let tail = u.lines[last..].iter().map(|l| l.rect).reduce(|a, r| a.union(&r)).unwrap_or(u.rect);
+        u.floor = boxes.iter().filter(|b| b.y0 >= tail.y1 - 1.0 && b.x0 < tail.x1 - 1.0 && b.x1 > tail.x0 + 1.0).map(|b| b.y0).fold(bottom, f32::min).max(tail.y1);
     }
     Ok(Page { page, text, content, units })
 }
@@ -299,8 +309,9 @@ fn rejoin(tp: &TextPage, groups: &mut Vec<Group>, edges: &[usize]) {
                 continue;
             }
             while let Some(k) = groups[g].lines.iter().position(|l| {
-                let gap = l.rect.y0 - last.rect.y1;
-                (body_size(tp, &l.chars) - size).abs() < 0.3 && gap > -0.5 * size && gap < size && l.rect.x0 < last.rect.x1 && l.rect.x1 > last.rect.x0 && l.baseline > last.baseline
+                // 比基线而不是外框：带求和号的行外框会高出一截。
+                let step = l.baseline - last.baseline;
+                (body_size(tp, &l.chars) - size).abs() < 0.3 && (0.6 * size..1.8 * size).contains(&step) && l.rect.x0 < last.rect.x1 && l.rect.x1 > last.rect.x0
             }) {
                 last = groups[g].lines.remove(k);
                 groups[i].lines.push(last.clone());
@@ -315,7 +326,7 @@ fn parts(tp: &TextPage, group: &Group, body: f32) -> Vec<Vec<Line>> {
     let mut out: Vec<Vec<Line>> = Vec::new();
     let mut open = false;
     for l in &group.lines {
-        if formula::display(tp, &l.chars) {
+        if formula::display(tp, &l.chars) || formula::pseudocode(tp, &l.chars) {
             open = false;
             continue;
         }
@@ -402,14 +413,13 @@ fn unit(tp: &TextPage, kind: Kind, lines: &[Line]) -> Option<Unit> {
     let sentences = sentences(&pieces, &formulas, kind == Kind::Heading);
     // 没有一个像样的英文单词：编号、单独的符号、页边数字，不值得送翻。
     let words = sentences.iter().flat_map(|s| s.text.split(|c: char| !c.is_alphabetic())).filter(|w| w.chars().count() >= 3).count();
-    // 没有标点的一两个词自成一行：插图、表格里漏网的标签。
-    let label = kind == Kind::Body && lines.len() == 1 && words <= 3 && sentences.last().is_some_and(|s| !s.text.ends_with(['.', ':', '?', '!', ';']));
-    if words == 0 || label {
+    if words == 0 {
         return None;
     }
     let rect = lines.iter().map(|l| l.rect).reduce(|a, r| a.union(&r))?;
     let look = look(tp, lines);
-    let size = look.size;
+    // 小型大写的标题里小一号的字母占多数，字号按最大的算。
+    let size = if kind == Kind::Heading { lines.iter().flat_map(|l| &l.chars).map(|&i| tp.chars[i].size).fold(look.size, f32::max).min(look.size * 1.35) } else { look.size };
     let align = align(kind, lines, rect, size, tp.size.w);
     let left = lines.iter().skip(1).map(|l| l.rect.x0).fold(f32::INFINITY, f32::min);
     let indent = if lines.len() > 1 && align != Align::Center { (lines[0].rect.x0 - left).clamp(0.0, 6.0 * size) } else { 0.0 };
@@ -417,7 +427,7 @@ fn unit(tp: &TextPage, kind: Kind, lines: &[Line]) -> Option<Unit> {
 }
 
 /// 一个公式字符占的范围。TeX 的根号和大运算符从基线往下挂，按普通字框算会高估行高。
-fn extent(tp: &TextPage, i: usize) -> Rect {
+pub(crate) fn extent(tp: &TextPage, i: usize) -> Rect {
     let c = &tp.chars[i];
     let r = c.quad.bbox();
     let hangs = tp.styles.get(usize::from(c.style).wrapping_sub(1)).is_some_and(|s| s.name.to_ascii_lowercase().starts_with("cmex")) || c.c == '√';

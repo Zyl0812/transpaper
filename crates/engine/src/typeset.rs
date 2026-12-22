@@ -2,6 +2,9 @@
 //!
 //! 让步的顺序：先压行距，再借段落下方的空白，再缩字号（不低于原字号的 `MIN_SCALE`），
 //! 仍放不下就截断并标记 `overflow`，由界面悬停展开全文。任何情况下都不会压到下一个块。
+//!
+//! 一段原文可能从左栏底接到右栏顶（`Region`），译文按同样的顺序流过这些区域，翻译时仍是完整
+//! 的一段。
 
 use crate::segment::{Align, Formula, Kind, Line, Unit};
 use reader_core::Rect;
@@ -11,8 +14,8 @@ use std::sync::Mutex;
 
 /// 字号最多缩到原来的几成；再小就读不清了，改用悬停展开。
 const MIN_SCALE: f32 = 0.72;
-/// 行距（相对字号）的上限、理想值和下限。中文没有升降部，行距要比英文松才不显得挤。
-const LEADING: [f32; 3] = [1.75, 1.5, 1.22];
+/// 行距（相对字号）的上限和下限。中文没有升降部，行距要比英文松才不显得挤。
+const LEADING: (f32, f32) = (1.7, 1.2);
 
 /// 译文的一句，及它对应的原文句子（段内下标；模型合并句子时会有多个）。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -195,27 +198,53 @@ fn punct(c: char) -> bool {
     no_line_start(c) || no_line_end(c)
 }
 
-/// 第 n 行可用的左右边界。跟着原文各行走，绕排的插图旁边因此也不会被压到。
-struct Slots<'a> {
+/// 段落占的一块地方：同一栏里从上到下的若干原文行。
+struct Region<'a> {
     lines: &'a [Line],
     left: f32,
     right: f32,
     indent: f32,
+    /// 首行顶到区域底的高度；末行之后留一份行距，段间与段内因此疏密一致。
+    height: f32,
+    /// 最后一个区域还可以借用的高度（到下一个块为止）。
+    spare: f32,
 }
 
-impl Slots<'_> {
-    fn new(u: &Unit) -> Slots<'_> {
-        let right = u.lines.iter().map(|l| l.rect.x1).fold(f32::MIN, f32::max);
-        let left = u.lines.iter().skip(usize::from(u.lines.len() > 1)).map(|l| l.rect.x0).fold(f32::INFINITY, f32::min);
-        Slots { lines: &u.lines, left: left.min(if u.indent > 0.0 { f32::INFINITY } else { u.lines[0].rect.x0 }), right, indent: u.indent }
+fn regions(u: &Unit) -> Vec<Region<'_>> {
+    // 往回跳（换栏）的地方断开。
+    let cuts: Vec<usize> = (1..u.lines.len()).filter(|&i| u.lines[i].baseline < u.lines[i - 1].baseline - u.size).collect();
+    let mut out = Vec::new();
+    let mut start = 0;
+    for end in cuts.into_iter().chain([u.lines.len()]) {
+        let lines = &u.lines[start..end];
+        let indent = if start == 0 { u.indent } else { 0.0 };
+        let right = lines.iter().map(|l| l.rect.x1).fold(f32::MIN, f32::max);
+        let left = lines.iter().enumerate().filter(|(i, _)| *i > 0 || indent == 0.0 || lines.len() == 1).map(|(i, l)| l.rect.x0 - if i == 0 { indent } else { 0.0 }).fold(f32::INFINITY, f32::min);
+        let (a, b) = (lines[0].baseline, lines[lines.len() - 1].baseline);
+        let step = if lines.len() > 1 { ((b - a) / (lines.len() - 1) as f32).min(1.6 * u.size) } else { 1.2 * u.size };
+        out.push(Region { lines, left, right, indent, height: b - a + step, spare: 0.0 });
+        start = end;
     }
+    // 只剩首行时栏宽看不出来，借用别的区域的。
+    let widest = out.iter().map(|r| r.right - r.left).fold(0.0, f32::max);
+    if out.len() > 1 {
+        out.iter_mut().filter(|r| r.lines.len() == 1).for_each(|r| r.right = r.right.max(r.left + widest));
+    }
+    if let Some(last) = out.last_mut() {
+        // 离下一个块至少留四分之一字高。
+        let top = last.lines[0].baseline - 0.82 * u.size;
+        last.spare = (u.floor - 0.25 * u.size - top - last.height).max(0.0);
+    }
+    out
+}
 
-    /// 顶在 `y0`、底在 `y1` 的一行：与它重叠的原文行若连续两行以上都让开了同一侧，就跟着让。
+impl Region<'_> {
+    /// 顶在 `y0`、底在 `y1` 的一行可用的左右边界。原文若连续两行以上都让开了同一侧（绕排的
+    /// 插图），就跟着让。
     fn at(&self, first: bool, y0: f32, y1: f32) -> (f32, f32) {
         let (mut left, mut right) = (self.left, self.right);
-        let near: Vec<usize> = (0..self.lines.len()).filter(|&i| self.lines[i].rect.y0 < y1 && self.lines[i].rect.y1 > y0).collect();
         let step = 1.5 * (y1 - y0);
-        for &i in &near {
+        for i in (0..self.lines.len()).filter(|&i| self.lines[i].rect.y0 < y1 && self.lines[i].rect.y1 > y0) {
             let pair = |f: &dyn Fn(&Line) -> bool| f(&self.lines[i]) && [i.checked_sub(1), Some(i + 1)].into_iter().flatten().filter_map(|k| self.lines.get(k)).any(f);
             if i > 0 && pair(&|l| l.rect.x0 > self.left + step) {
                 left = left.max(self.lines[i].rect.x0);
@@ -235,133 +264,109 @@ struct Row {
     down: f32,
 }
 
-/// 断行。`limit(行号)` 给出该行宽度。
-fn wrap(atoms: &[Atom], limit: &dyn Fn(usize) -> f32) -> Vec<Row> {
-    let mut rows: Vec<Row> = Vec::new();
-    let mut start = 0;
-    while start < atoms.len() {
-        while start < atoms.len() && atoms[start].space {
-            start += 1;
+/// 从 `start` 起断出一行，宽不超过 `max`；返回这一行和下一行的起点。
+fn row(atoms: &[Atom], mut start: usize, max: f32) -> Option<(Row, usize)> {
+    while atoms.get(start).is_some_and(|a| a.space) {
+        start += 1;
+    }
+    if start >= atoms.len() {
+        return None;
+    }
+    let mut width = 0.0;
+    let mut end = start;
+    // 最近一个可断的位置，和断在那里的行宽。
+    let mut safe: Option<(usize, f32)> = None;
+    while end < atoms.len() {
+        let a = &atoms[end];
+        if end > start && a.break_before {
+            safe = Some((end, width));
         }
-        if start >= atoms.len() {
+        let w = a.width + if end > start { a.gap } else { 0.0 };
+        // 行尾的全角标点可以悬出半个字宽，省去一次难看的换行。
+        let hang = match a.items.last() {
+            Some((Ink::Char(c, Face::Han), ..)) if a.items.len() == 1 && no_line_start(*c) => 0.5 * a.width,
+            _ => 0.0,
+        };
+        if width + w - hang > max + 0.01 && end > start && !a.space {
             break;
         }
-        let max = limit(rows.len());
-        let mut width = 0.0;
-        let mut end = start;
-        // 最近一个可断的位置，和断在那里的行宽。
-        let mut safe: Option<(usize, f32)> = None;
-        while end < atoms.len() {
-            let a = &atoms[end];
-            if end > start && a.break_before {
-                safe = Some((end, width));
-            }
-            let w = a.width + if end > start { a.gap } else { 0.0 };
-            // 行尾的全角标点可以悬出半个字宽，省去一次难看的换行。
-            let hang = match a.items.last() {
-                Some((Ink::Char(c, Face::Han), ..)) if a.items.len() == 1 && no_line_start(*c) => 0.5 * a.width,
-                _ => 0.0,
-            };
-            if width + w - hang > max + 0.01 && end > start && !a.space {
-                break;
-            }
-            width += w;
-            end += 1;
-        }
-        if end < atoms.len() {
-            match safe {
-                Some((at, w)) => (end, width) = (at, w),
-                // 整行没有可断处（超长的西文串）：硬断。
-                None => end = end.max(start + 1),
-            }
-        }
-        let mut last = end;
-        while last > start && atoms[last - 1].space {
-            last -= 1;
-            width -= atoms[last].width;
-        }
-        let row = &atoms[start..last];
-        rows.push(Row { atoms: start..last, width, up: row.iter().map(|a| a.up).fold(0.0, f32::max), down: row.iter().map(|a| a.down).fold(0.0, f32::max) });
-        start = end;
+        width += w;
+        end += 1;
     }
-    rows
+    if end < atoms.len() {
+        match safe {
+            Some((at, w)) => (end, width) = (at, w),
+            // 整行没有可断处（超长的西文串）：硬断。
+            None => end = end.max(start + 1),
+        }
+    }
+    let mut last = end;
+    while last > start && atoms[last - 1].space {
+        last -= 1;
+        width -= atoms[last].width;
+    }
+    let used = &atoms[start..last];
+    Some((Row { atoms: start..last, width, up: used.iter().map(|a| a.up).fold(0.0, f32::max), down: used.iter().map(|a| a.down).fold(0.0, f32::max) }, end))
 }
 
 pub fn set(u: &Unit, targets: &[Target]) -> Set {
-    let slots = Slots::new(u);
-    let single = u.lines.len() == 1;
-    let top = u.lines[0].baseline - 0.82 * u.size;
-    let foot = u.lines.last().map_or(u.rect.y1, |l| l.baseline + 0.2 * u.size);
-    // 借用下方空白时，离下一个块至少留四分之一字高。
-    let floor = (u.floor - 0.25 * u.size).max(foot);
-    let mut scale = 1.0;
+    let regions = regions(u);
+    let mut scale = 1.0f32;
     loop {
         let size = u.size * scale;
         let atoms = atoms(u, targets, size);
-        let last_try = scale <= MIN_SCALE + 1e-3;
-        for (k, bottom) in [(1, foot), (2, foot), (2, floor)] {
-            if k == 1 && single {
-                continue;
-            }
-            // 行距收紧两次后仍放不下，就缩小字号再来。
-            if let Some(set) = place(u, &slots, &atoms, size, LEADING[k], top, bottom, false) {
-                return set;
-            }
+        // 从最松的行距往下试；都放不下再借下方空白，还不行就缩小字号。
+        let steps = 12;
+        let leading = |k: usize| LEADING.0 + (LEADING.1 - LEADING.0) * k as f32 / steps as f32;
+        let fits = (0..=steps).find_map(|k| place(u, &regions, &atoms, size, leading(k), false, false)).or_else(|| (steps / 2..=steps).find_map(|k| place(u, &regions, &atoms, size, leading(k), true, false)));
+        if let Some(set) = fits {
+            return set;
         }
-        if last_try {
-            return place(u, &slots, &atoms, size, LEADING[2], top, floor, true).expect("允许截断时必有结果");
+        if scale <= MIN_SCALE + 1e-3 {
+            return place(u, &regions, &atoms, size, LEADING.1, true, true).expect("允许截断时必有结果");
         }
         scale = (scale - 0.04).max(MIN_SCALE);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn place(u: &Unit, slots: &Slots<'_>, atoms: &[Atom], size: f32, leading: f32, top: f32, bottom: f32, cut: bool) -> Option<Set> {
+/// 按给定行距排一遍；放不下返回 `None`，除非允许截断（`cut`）。
+fn place(u: &Unit, regions: &[Region<'_>], atoms: &[Atom], size: f32, leading: f32, borrow: bool, cut: bool) -> Option<Set> {
     let pitch = leading * size;
-    // 单行的标题、图注：原文多窄都无所谓，可以一直排到栏的右边界。
-    let y_of = |n: usize| top + n as f32 * pitch;
-    let rows = wrap(atoms, &|n| {
-        let (l, r) = slots.at(n == 0, y_of(n), y_of(n) + size);
-        r - l
-    });
-    // 高过文字的公式把所在行撑开。
-    let grow: Vec<f32> = rows.iter().map(|r| (r.up - 0.82 * size).max(0.0) * 0.8 + (r.down - 0.3 * size).max(0.0) * 0.8).collect();
-    let need = 0.82 * size + (rows.len().saturating_sub(1)) as f32 * pitch + 0.2 * size + grow.iter().sum::<f32>();
-    let mut overflow = false;
-    let mut count = rows.len();
-    if top + need > bottom + 0.6 {
-        if !cut {
-            return None;
-        }
-        overflow = true;
-        while count > 1 && top + 0.82 * size + (count - 1) as f32 * pitch + 0.2 * size + grow[..count].iter().sum::<f32>() > bottom + 0.6 {
-            count -= 1;
-        }
-    }
-    // 有富余就把行距放宽到上限，让段落大致撑满原来的高度。
-    let spare = (bottom.min(u.rect.y1.max(top)) - top - need).max(0.0);
-    let extra = if rows.len() > 1 { (spare / (rows.len() - 1) as f32).min((LEADING[0] * size - pitch).max(0.0)) } else { 0.0 };
     let mut placed = Vec::new();
-    let mut y = top + 0.82 * size;
-    for (n, row) in rows.iter().take(count).enumerate() {
-        if n > 0 {
-            y += pitch + extra;
-        }
-        let lift = (row.up - 0.82 * size).max(0.0) * 0.8;
-        y += lift;
-        let (left, right) = slots.at(n == 0, y - 0.82 * size, y + 0.2 * size);
-        let slack = right - left - row.width;
-        let whole = n + 1 < rows.len();
-        let gaps = row.atoms.len().saturating_sub(1).max(1) as f32;
-        let (mut x, stretch) = match u.align {
-            Align::Center => {
-                let mid = (u.rect.x0 + u.rect.x1) * 0.5;
-                (mid - row.width * 0.5, 0.0)
+    let (mut at, mut region, mut n, mut overflow) = (0, 0, 0, false);
+    // 当前区域里已经用掉的高度，和这个区域排了几行。
+    let (mut used, mut count) = (0.0, 0);
+    while at < atoms.len() {
+        let r = &regions[region];
+        let top = r.lines[0].baseline - 0.82 * u.size + used;
+        let (left, right) = r.at(n == 0, top, top + size);
+        let Some((line, next)) = row(atoms, at, right - left) else { break };
+        // 高到行距容不下的公式把所在行撑开。
+        let lift = (line.up - (pitch - 0.25 * size)).max(0.0);
+        let need = pitch + lift + (line.down - 0.35 * size).max(0.0);
+        let room = r.height + if borrow { r.spare } else { 0.0 };
+        // 单行标题按原文的行高算总差一点，给首行留余地。
+        if used + need > room + if count == 0 { pitch } else { 0.12 * size } {
+            if region + 1 < regions.len() {
+                (region, used, count) = (region + 1, 0.0, 0);
+                continue;
             }
+            if !cut {
+                return None;
+            }
+            overflow = true;
+            break;
+        }
+        let y = r.lines[0].baseline + used + lift - 0.82 * (u.size - size);
+        let slack = right - left - line.width;
+        let whole = next < atoms.len();
+        let gaps = line.atoms.len().saturating_sub(1).max(1) as f32;
+        let (mut x, stretch) = match u.align {
+            Align::Center => ((u.rect.x0 + u.rect.x1 - line.width) * 0.5, 0.0),
             Align::Justify if whole && slack < 2.5 * size => (left, slack / gaps),
             _ => (left, 0.0),
         };
-        for (k, a) in atoms[row.atoms.clone()].iter().enumerate() {
+        for (k, a) in atoms[line.atoms.clone()].iter().enumerate() {
             if k > 0 {
                 x += a.gap + stretch;
             }
@@ -370,7 +375,10 @@ fn place(u: &Unit, slots: &Slots<'_>, atoms: &[Atom], size: f32, leading: f32, t
                 x += width;
             }
         }
-        y += (row.down - 0.3 * size).max(0.0) * 0.8;
+        used += need;
+        count += 1;
+        n += 1;
+        at = next;
     }
     if overflow {
         ellipsis(&mut placed, size);

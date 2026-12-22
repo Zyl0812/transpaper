@@ -1,7 +1,7 @@
 //! 左右两栏之间的对应：句级查表（不联网），词级把模型给出的原文片段落回坐标。
 
 use crate::compose::Composed;
-use crate::segment::{Page, Sentence};
+use crate::segment::{Page, Sentence, extent};
 use crate::typeset::{Ink, Placed};
 use reader_core::{Point, Rect};
 
@@ -62,7 +62,9 @@ fn rows<'a>(placed: impl Iterator<Item = &'a Placed>, size: f32) -> Vec<Rect> {
 
 /// 字符下标（升序）合成一段段连续范围，再取各行的矩形。
 fn char_rects(page: &Page, chars: &[usize]) -> Vec<Rect> {
-    let mut out = Vec::new();
+    // 根号的字框高出所在行，会把高亮画到上一行去，单独按实际墨迹算。
+    let (radicals, chars): (Vec<usize>, Vec<usize>) = chars.iter().partition(|&&i| page.text.chars[i].c == '√');
+    let mut out: Vec<Rect> = radicals.iter().map(|&i| extent(&page.text, i)).collect();
     let mut i = 0;
     while i < chars.len() {
         let start = chars[i];

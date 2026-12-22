@@ -62,14 +62,18 @@ impl Row<'_> {
         let c = &self.tp.chars[self.line[i]];
         c.size < self.body * 0.82 && !c.synthetic
     }
-    fn math(&self, i: usize) -> bool {
+    /// 凭字体或字符本身就是数学。
+    fn symbol(&self, i: usize) -> bool {
         let c = &self.tp.chars[self.line[i]];
         if plain_in_math(c.c) {
             return false;
         }
         let font = self.tp.styles.get(usize::from(c.style).wrapping_sub(1)).is_some_and(|s| math_font(&s.name));
         // 数学字体里的逗号句号常常就是正文标点。
-        (font && !matches!(c.c, ',' | '.' | ';' | ':')) || math_char(c.c) || self.small(i)
+        (font && !matches!(c.c, ',' | '.' | ';' | ':')) || math_char(c.c)
+    }
+    fn math(&self, i: usize) -> bool {
+        self.symbol(i) || (self.small(i) && !plain_in_math(self.ch(i)))
     }
 }
 
@@ -106,7 +110,7 @@ pub fn spans(tp: &TextPage, line: &[usize], body: f32) -> Vec<Range<usize>> {
 pub fn seam(tp: &TextPage, line: &[usize], i: usize) -> bool {
     let Some(p) = i.checked_sub(1) else { return false };
     let (a, b) = (&tp.chars[line[p]], &tp.chars[line[i]]);
-    line[p] + 1 != line[i] && !a.c.is_whitespace() && !b.c.is_whitespace() && b.quad.bbox().x0 - a.quad.bbox().x1 > 0.12 * a.size
+    tp.line_of(line[p]) != tp.line_of(line[i]) && !a.c.is_whitespace() && !b.c.is_whitespace() && b.quad.bbox().x0 - a.quad.bbox().x1 > 0.12 * a.size
 }
 
 /// 公式旁边的数字、运算符、单字母归入公式：夹在两处公式之间的全部归入；只有一侧有公式时，
@@ -156,6 +160,10 @@ fn split(row: &Row<'_>, w: Range<usize>, out: &mut Vec<Token>) {
     let mut math: Vec<bool> = w.clone().map(|i| row.math(i)).collect();
     // “8×”“3×3”“±0.5”：只有数字和简单运算符，当正文打出来就行；旁边有公式时仍会被吸收。
     if w.clone().all(|i| (ch(i).is_ascii_digit() || "×±+=<>÷-−.,%()/".contains(ch(i))) && !row.small(i)) {
+        math.fill(false);
+    }
+    // 小型大写（“INITIALIZATION” 的 NITIALIZATION 比首字母小一号）是正文，不是上下标。
+    if w.clone().all(|i| !ch(i).is_alphabetic() || ch(i).is_uppercase()) && w.clone().filter(|&i| row.small(i) && ch(i).is_alphabetic()).count() >= 2 && !w.clone().any(|i| row.symbol(i)) {
         math.fill(false);
     }
     if !math.iter().any(|m| *m) {
@@ -247,4 +255,20 @@ pub fn display(tp: &TextPage, line: &[usize]) -> bool {
         }
     }
     words <= 1
+}
+
+/// 伪代码的一行（`Require:`、`while … do`、`x ← …`），和独立公式一样原样保留。
+pub fn pseudocode(tp: &TextPage, line: &[usize]) -> bool {
+    let text: String = line.iter().map(|&i| tp.chars[i].c).collect();
+    let text = text.trim().trim_start_matches(|c: char| c.is_ascii_digit() || c == ':' || c == ' ');
+    if ["Require:", "Ensure:", "Input:", "Output:", "Require ", "Ensure ", "end while", "end for", "end if", "end function", "end procedure"].iter().any(|w| text.starts_with(w)) {
+        return true;
+    }
+    let words = text.split_whitespace().count();
+    let first = text.split_whitespace().next().unwrap_or("");
+    if ["while", "for", "if", "else", "repeat", "until", "return", "function", "procedure"].contains(&first) && (words <= 4 || text.ends_with(" do") || text.ends_with(" then")) && !text.ends_with(['.', ',']) {
+        return true;
+    }
+    // 赋值语句：箭头左边很短，不会是正文里的一句话。
+    text.split_once(['←', '⟵']).is_some_and(|(left, _)| left.split_whitespace().count() <= 3)
 }

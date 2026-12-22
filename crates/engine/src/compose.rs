@@ -255,8 +255,9 @@ impl Canvas<'_> {
         let shift = formula_at(f, p, scale);
         // 分数线、根号横线。
         for r in rules {
-            let c = r.center();
-            if c.x < f64::from(f.rect.x0) - 0.5 || c.x > f64::from(f.rect.x1) + 0.5 || c.y < f64::from(f.rect.y0) - 2.0 || c.y > f64::from(f.rect.y1) + 2.0 {
+            // 整条线都在公式的宽度之内才是它的；上一行的分数线会挨得很近，但左右对不上。
+            let (x0, x1, y0, y1) = (f64::from(f.rect.x0) - 1.0, f64::from(f.rect.x1) + 1.0, f64::from(f.rect.y0) - 2.0, f64::from(f.rect.y1) + 2.0);
+            if r.x0 < x0 || r.x1 > x1 || r.y0 < y0 || r.y1 > y1 {
                 continue;
             }
             // 描边画出的线没有厚度，给它 TeX 默认的 0.4 点。
