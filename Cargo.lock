@@ -765,8 +765,12 @@ name = "bilingual-cli"
 version = "0.1.0"
 dependencies = [
  "bilingual-engine",
+ "bilingual-library",
  "png",
  "reader-core",
+ "reader-mcp",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -775,6 +779,7 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "bilingual-engine",
+ "bilingual-library",
  "gpui-kit",
  "image",
  "reader-core",
@@ -800,6 +805,19 @@ dependencies = [
  "serde_json",
  "tracing",
  "ureq",
+]
+
+[[package]]
+name = "bilingual-library"
+version = "0.1.0"
+dependencies = [
+ "bilingual-engine",
+ "jiff 1.1.1",
+ "reader-core",
+ "serde",
+ "serde_json",
+ "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6403,6 +6421,13 @@ version = "0.1.0"
 dependencies = [
  "reader-core",
  "reader-ops",
+]
+
+[[package]]
+name = "reader-mcp"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

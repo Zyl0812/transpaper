@@ -8,6 +8,7 @@ description = "双栏对照阅读器（Windows）。"
 
 [dependencies]
 bilingual-engine = { path = "../../crates/engine" }
+bilingual-library = { path = "../../crates/library" }
 reader-core.workspace = true
 gpui-kit = "1.1"
 image = { version = "0.25", default-features = false }
@@ -21,6 +22,6 @@ tracing.workspace = true
 [dev-dependencies]
 gpui-kit = { version = "1.1", features = ["test-support"] }
 
-# DPAPI 加密密钥（config.rs）、单实例管道（inbox.rs）、协议登记（link.rs）。
+# 单实例管道（inbox.rs）、协议登记（link.rs）。
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Registry"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Registry"] }

@@ -1,10 +1,13 @@
 //! 窗口外壳：标签栏、工具栏、目录与搜索抽屉、开始页。
 
-use crate::brand;
-use crate::config::Config;
-use crate::doc_view::{Columns, DocView, Side, State};
+mod panels;
+
+use crate::doc_view::{Book, Columns, DocView, Side, State};
 use bilingual_engine::provider::{Failure, Provider};
 use bilingual_engine::session::Status;
+use bilingual_library::brand;
+use bilingual_library::config::Config;
+use bilingual_library::notebook::Notebook;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
@@ -20,6 +23,8 @@ actions!(reader, [Open, CloseTab, Search, Settings, ZoomIn, ZoomOut, FitWidth, C
 enum Drawer {
     Outline,
     Find,
+    Notes,
+    Words,
 }
 
 pub struct Shell {
@@ -51,6 +56,7 @@ impl Shell {
             }
         })
         .detach();
+        cx.set_global(Book(Notebook::open()));
         cx.set_global(Shared { config: Config::load(), shell: cx.weak_entity() });
         Shell { docs: Vec::new(), active: 0, drawer: None, find, focus: cx.focus_handle() }
     }
@@ -66,6 +72,18 @@ impl Shell {
         g.config.save();
         let shell = g.shell.clone();
         let _ = shell.update(cx, |s, cx| s.docs.clone().iter().for_each(|d| Self::refresh(d, cx)));
+    }
+
+    /// 命令行或 agent 改了批注、生词本。
+    pub fn reload(cx: &mut App) {
+        cx.update_global(|b: &mut Book, _| b.0.refresh());
+    }
+
+    /// 命令行指定的页码，从 1 开始；翻的是刚打开的那份。
+    pub fn go_to(&mut self, page: &str, cx: &mut Context<Self>) {
+        if let Some(p) = page.parse::<usize>().ok().and_then(|p| p.checked_sub(1)) {
+            self.with(cx, |d, cx| d.go_to(p, None, cx));
+        }
     }
 
     fn refresh(doc: &Entity<DocView>, cx: &mut Context<Self>) {
@@ -126,7 +144,7 @@ impl Shell {
         if i >= self.docs.len() {
             return;
         }
-        self.docs.remove(i).update(cx, |d, _| d.close(window));
+        self.docs.remove(i).update(cx, |d, cx| d.close(window, cx));
         if self.active > i || self.active >= self.docs.len() {
             self.active = self.active.saturating_sub(1);
         }
@@ -194,7 +212,9 @@ impl Shell {
         let (page, pages, zoom, columns) = (d.cam.current() + 1, d.cam.len(), d.cam.zoom, d.columns);
         let fit = d.cam.fit;
         let muted = cx.theme().muted_foreground;
-        let button = |id: &'static str, icon: IconName, tip: &'static str| Button::new(id).ghost().small().icon(icon).tooltip(tip);
+        fn button(id: &'static str, icon: impl Into<Icon>, tip: &'static str) -> Button {
+            Button::new(id).ghost().small().icon(icon).tooltip(tip)
+        }
         let column = |id: &'static str, icon: IconName, tip: &'static str, c: Columns, cx: &mut Context<Self>| {
             button(id, icon, tip).selected(columns == c).on_click(cx.listener(move |s, _, _, cx| s.with(cx, |d, cx| d.set_columns(c, cx))))
         };
@@ -214,6 +234,16 @@ impl Shell {
                 button("search", IconName::Search, "搜索（Ctrl+F）")
                     .selected(self.drawer == Some(Drawer::Find))
                     .on_click(cx.listener(|s, _, window, cx| s.toggle(Drawer::Find, window, cx))),
+            )
+            .child(
+                button("notes", Icon::default().data(include_bytes!("../icons/highlighter.svg")), "高亮与批注")
+                    .selected(self.drawer == Some(Drawer::Notes))
+                    .on_click(cx.listener(|s, _, window, cx| s.toggle(Drawer::Notes, window, cx))),
+            )
+            .child(
+                button("words", Icon::default().data(include_bytes!("../icons/book-marked.svg")), "生词本")
+                    .selected(self.drawer == Some(Drawer::Words))
+                    .on_click(cx.listener(|s, _, window, cx| s.toggle(Drawer::Words, window, cx))),
             )
             .child(label(if pages > 0 { format!("{page} / {pages}") } else { String::new() }))
             .child(button("zoom-out", IconName::Minus, "缩小（Ctrl+-）").on_click(cx.listener(|s, _, _, cx| s.with(cx, |d, cx| d.zoom_step(false, cx)))))
@@ -390,7 +420,12 @@ impl Render for Shell {
             Some(d) => {
                 let ready = matches!(d.read(cx).state, State::Ready(_));
                 let drawer = self.drawer.filter(|_| ready).map(|x| {
-                    let body = if x == Drawer::Outline { self.outline(d, cx) } else { self.finder(d, cx) };
+                    let body = match x {
+                        Drawer::Outline => self.outline(d, cx),
+                        Drawer::Find => self.finder(d, cx),
+                        Drawer::Notes => self.notes(d, cx),
+                        Drawer::Words => self.words(cx),
+                    };
                     div().w(px(260.0)).h_full().flex_shrink_0().border_r_1().border_color(cx.theme().border).child(body)
                 });
                 v_flex()

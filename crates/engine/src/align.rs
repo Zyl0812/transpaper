@@ -115,6 +115,80 @@ pub fn phrase_rects(page: &Page, c: &Composed, s: Spot, phrase: &str) -> Vec<Rec
     t.from.iter().filter_map(|&k| u.sentences.get(k)).find_map(|x| find(x, phrase)).map(|chars| char_rects(page, &chars)).unwrap_or_default()
 }
 
+/// 左栏的矩形盖住了哪些句子。批注存的是矩形，靠它在右栏找到对应的译文。
+pub fn spots(page: &Page, c: &Composed, rects: &[Rect]) -> Vec<Spot> {
+    let inside = |i: &usize| rects.iter().any(|r| r.contains(page.text.chars[*i].quad.bbox().center()));
+    let mut out = Vec::new();
+    for (block, b) in c.blocks.iter().enumerate() {
+        let u = &page.units[b.unit];
+        for (target, t) in b.targets.iter().enumerate() {
+            if t.from.iter().filter_map(|&k| u.sentences.get(k)).any(|s| s.chars.iter().any(inside)) {
+                out.push(Spot { block, target });
+            }
+        }
+    }
+    out
+}
+
+/// 右栏的矩形盖住了哪些译文。
+pub fn covered(c: &Composed, rects: &[Rect]) -> Vec<Spot> {
+    let mut out = Vec::new();
+    for (block, b) in c.blocks.iter().enumerate() {
+        let inside = |p: &&Placed| rects.iter().any(|r| r.contains(Point { x: p.x + p.width * 0.5, y: p.baseline - 0.3 * b.set.size }));
+        for p in b.set.placed.iter().filter(inside) {
+            let spot = Spot { block, target: p.target };
+            if !out.contains(&spot) {
+                out.push(spot);
+            }
+        }
+    }
+    out
+}
+
+/// 把分行的文字接成一段：断开的英文词去掉连字符，中文之间不留空格。
+pub fn flowing(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let wide = |c: char| c >= '\u{2e80}';
+        match (out.chars().last(), line.chars().next()) {
+            (Some('-'), Some(c)) if c.is_lowercase() => drop(out.pop()),
+            (Some(a), Some(b)) if !(wide(a) && wide(b)) => out.push(' '),
+            _ => {}
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+/// 一句的原文和译文，公式占位换成公式里的字符，给人读、给导出用。
+pub fn plain(page: &Page, c: &Composed, s: Spot) -> (String, String) {
+    let Some(b) = c.blocks.get(s.block) else { return Default::default() };
+    let u = &page.units[b.unit];
+    (page.readable(u, &source_text(page, c, s)), b.targets.get(s.target).map(|t| page.readable(u, &t.text)).unwrap_or_default())
+}
+
+/// 在这一页里找一个词或短语所在的句子；第二项表示找到的是英文。英文优先。
+pub fn mention(page: &Page, c: &Composed, phrase: &str) -> Option<(Spot, bool)> {
+    let all = || c.blocks.iter().enumerate().flat_map(|(block, b)| (0..b.targets.len()).map(move |target| Spot { block, target }));
+    let left = all().find(|s| !phrase_rects(page, c, *s, phrase).is_empty()).map(|s| (s, true));
+    left.or_else(|| all().find(|s| !target_phrase_rects(c, *s, phrase).is_empty()).map(|s| (s, false)))
+}
+
+/// 一段英文在这一页的位置（下标范围）。只比字母和数字，换行、断词、标点不同也认；可以跨句。
+pub fn quoted(tp: &TextPage, quote: &str) -> Option<Range<usize>> {
+    let hay: Vec<(char, usize)> = tp.chars.iter().enumerate().filter(|(_, c)| c.c.is_alphanumeric()).flat_map(|(i, c)| c.c.to_lowercase().map(move |l| (l, i))).collect();
+    let needle: Vec<char> = quote.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+    if needle.is_empty() {
+        return None;
+    }
+    let letter = |i: usize| tp.chars.get(i).is_some_and(|c| c.c.is_alphanumeric());
+    // 词在这里断开：行首行尾，或者有一边不是字母数字。
+    let edge = |i: usize| same_line(tp, i).is_none() || !letter(i - 1) || !letter(i);
+    let hits = || hay.windows(needle.len()).filter(|w| w.iter().zip(&needle).all(|(a, b)| a.0 == *b)).map(|w| w[0].1..w[needle.len() - 1].1 + 1);
+    // 优先整词。
+    hits().find(|r| edge(r.start) && edge(r.end)).or_else(|| hits().next())
+}
+
 /// 这句译文对应的原文，公式仍是占位符。
 pub fn source_text(page: &Page, c: &Composed, s: Spot) -> String {
     let Some(b) = c.blocks.get(s.block) else { return String::new() };
@@ -164,10 +238,21 @@ fn find(s: &Sentence, phrase: &str) -> Option<Vec<usize>> {
 pub fn whole_words(tp: &TextPage, sel: Range<usize>) -> Range<usize> {
     let letter = |i: usize| tp.chars.get(i).is_some_and(|c| c.c.is_alphanumeric());
     let around = |i: usize| {
-        (i > 0 && letter(i - 1) && letter(i)).then(|| ((0..i).rev().take_while(|&k| letter(k)).last().unwrap_or(i), (i..).take_while(|&k| letter(k)).last().map_or(i, |k| k + 1)))
+        let row = same_line(tp, i)?;
+        (letter(i - 1) && letter(i)).then(|| {
+            let start = (row.start..i).rev().take_while(|&k| letter(k)).last().unwrap_or(i);
+            (start, (i..row.end).take_while(|&k| letter(k)).last().map_or(i, |k| k + 1))
+        })
     };
     let (head, tail) = (around(sel.start), around(sel.end));
     let start = head.map_or(sel.start, |(s, e)| if sel.end <= e || (e - sel.start) * 2 >= e - s { s } else { e });
     let end = tail.map_or(sel.end, |(s, e)| if sel.start >= s || (sel.end - s) * 2 >= e - s { e } else { s });
     if (start..end).any(letter) { start..end } else { head.map_or(sel.start, |w| w.0)..tail.map_or(sel.end, |w| w.1) }
+}
+
+/// `i` 前后两个字符同在一行时，返回那一行。行与行之间没有分隔字符，不查就会把上一行末尾和下一行开头
+/// 当成一个词。
+fn same_line(tp: &TextPage, i: usize) -> Option<Range<usize>> {
+    let row = i.checked_sub(1).and_then(|p| tp.lines.iter().find(|l| l.chars.contains(&p)))?.chars.clone();
+    row.contains(&i).then_some(row)
 }

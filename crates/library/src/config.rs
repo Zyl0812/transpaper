@@ -23,12 +23,17 @@ fn dir(var: &str) -> PathBuf {
     std::env::var_os("BILINGUAL_HOME").or_else(|| std::env::var_os(var)).map_or_else(std::env::temp_dir, PathBuf::from).join(brand::ID)
 }
 
+/// 批注和生词本。
+pub fn data_dir() -> PathBuf {
+    dir("APPDATA")
+}
+
 pub fn cache_dir() -> PathBuf {
     bilingual_engine::session::cache_root(dir("LOCALAPPDATA"))
 }
 
 fn file() -> PathBuf {
-    dir("APPDATA").join("config.json")
+    data_dir().join("config.json")
 }
 
 impl Config {

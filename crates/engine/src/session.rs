@@ -38,6 +38,8 @@ pub enum Status {
 
 struct Inner {
     doc: Document,
+    /// 文件内容的哈希。
+    hash: String,
     right: Right,
     cache: Cache,
     provider: RwLock<Arc<Provider>>,
@@ -45,7 +47,7 @@ struct Inner {
     /// 首次遇到扫描页时才加载（模型几十兆）。
     ocr: OnceLock<Option<OcrEngine>>,
     ocr_cache: OcrCacheRef,
-    /// 已经有译文显示出来的页的切分结果。
+    /// 切分好的页，不论有没有译文。
     pages: Mutex<HashMap<usize, Arc<Page>>>,
     status: Mutex<HashMap<usize, Status>>,
     /// 界面要的页，按优先级；工作线程从前往后取还没做的。
@@ -101,6 +103,7 @@ impl Session {
         let inner = Arc::new(Inner {
             right: Right::new(&doc),
             cache: Cache::open(cache_root, &hash),
+            hash,
             doc,
             provider: RwLock::new(Arc::new(provider)),
             survey: OnceLock::new(),
@@ -121,6 +124,11 @@ impl Session {
             std::thread::Builder::new().name(format!("translate-{n}")).spawn(move || inner.work()).expect("启动翻译线程");
         }
         Session { inner }
+    }
+
+    /// 文件内容的哈希；批注、生词用它认文件。
+    pub fn hash(&self) -> &str {
+        &self.inner.hash
     }
 
     pub fn left(&self) -> &Document {
@@ -169,9 +177,14 @@ impl Session {
         i.wake.notify_all();
     }
 
+    /// 一页的切分结果；还没轮到这一页时没有。
+    pub fn cut(&self, page: usize) -> Option<Arc<Page>> {
+        self.inner.pages.lock().unwrap_or_else(|e| e.into_inner()).get(&page).cloned()
+    }
+
+    /// 已经有译文的页。
     pub fn page(&self, page: usize) -> Option<(Arc<Page>, Arc<Composed>)> {
-        let p = self.inner.pages.lock().unwrap_or_else(|e| e.into_inner()).get(&page)?.clone();
-        Some((p, self.inner.right.page(page)?))
+        Some((self.cut(page)?, self.inner.right.page(page)?))
     }
 
     /// 查词：释义，以及它在原句里对应的片段。阻塞，放在后台线程调用。
@@ -262,6 +275,9 @@ impl Inner {
             }
             Err(e) => return self.set(epoch, n, Status::Failed(Failure::Refused(e.to_string()))),
         };
+        if self.epoch.load(Ordering::Acquire) == epoch {
+            self.pages.lock().unwrap_or_else(|e| e.into_inner()).insert(n, page.clone());
+        }
         if page.units.is_empty() {
             let scan = page.text.chars.is_empty() && !page.content.images.is_empty();
             return self.set(epoch, n, Status::Empty { scan });
@@ -392,7 +408,6 @@ impl Inner {
                 if c.missed > 0 {
                     tracing::warn!("第 {} 页有 {} 个原文字形没能隐藏", n + 1, c.missed);
                 }
-                self.pages.lock().unwrap_or_else(|e| e.into_inner()).insert(n, page.clone());
                 self.right.put(n, Arc::new(c));
                 self.changed();
             }

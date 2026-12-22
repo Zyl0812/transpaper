@@ -23,11 +23,38 @@ target/release/bilingual-desktop.exe paper.pdf
 | 指针悬停在任一栏的句子上 | 另一栏的对应句立即高亮（不联网） |
 | 划选词或短语 | 弹出释义卡片，另一栏的对应词深色高亮（一次请求） |
 | 划选较长的内容 | 只高亮并显示原文；点“解释这一段”才请求模型 |
+| 划选后点颜色圆点 | 加高亮，两栏同时标出并保存 |
+| 点已有的高亮 | 写批注、换颜色、删除 |
+| 释义卡片里点“加入生词本” | 连同例句、译文和出处一起收下 |
+| 工具栏的荧光笔、书签图标 | 批注列表、生词本；右上角“导出” |
 | Ctrl+滚轮、Ctrl+= / Ctrl+- / Ctrl+0 | 缩放、适合栏宽 |
 | Ctrl+F，F3 / Shift+F3 | 搜索；查中文搜译文，查英文搜原文 |
 | Ctrl+O / Ctrl+W | 打开、关闭标签页 |
 
 译文按 PDF 内容的哈希缓存在 `%LOCALAPPDATA%\bilingual-reader\cache`，改名或移动文件不影响；换模型会重新翻译，换回来仍可用旧译文。API 密钥按当前 Windows 用户加密后保存。
+
+批注和生词本存在 `%APPDATA%\bilingual-reader` 的 `annotations.jsonl`、`vocabulary.jsonl`，不改动 PDF 本身，清掉译文缓存也不受影响。生词本可导出为 CSV（Excel）、Anki 文本、Markdown、JSON；批注可导出为 Markdown、CSV、JSON。
+
+## 给 agent 用
+
+`bilingual-cli` 既是命令行，也是 MCP 服务端，两边功能相同：读生词本、批注、原文与译文，整理、导出，加高亮，查词，在窗口里打开某一页。它和窗口共用数据，改完窗口立刻更新。
+
+```sh
+cargo build --release -p bilingual-cli
+# 接到 Claude Code；其他支持 MCP 的软件填同样的命令和参数
+claude mcp add bilingual-reader -- <仓库>/target/release/bilingual-cli.exe mcp
+```
+
+之后可以直接说“把这周的生词按主题打好标签，导出到桌面的 Excel”。不用 MCP 时：
+
+```sh
+bilingual-cli help
+bilingual-cli list_words --since 2026-12-01
+bilingual-cli export_words --path 生词本.csv
+bilingual-cli annotate --document paper.pdf --page 3 --quote "identity mapping" --note 复习
+```
+
+只有 `read_pages` 加 `--translate` 和 `look_up` 会请求翻译模型、花你的额度；导出默认不覆盖已有文件。
 
 ## 从浏览器打开
 
@@ -50,12 +77,13 @@ target/release/bilingual-desktop.exe paper.pdf
 ## 代码结构
 
 - `crates/engine`：无界面内核（切分、公式、翻译、排版、合成、对齐、缓存）。
+- `crates/library`：设置、批注、生词本和导出，界面与命令行共用。
 - `apps/desktop`：GPUI 界面。
-- `apps/cli`：命令行入口，用于无界面验证：`bilingual-cli page paper.pdf 3 -o out --mark 200,300`。
+- `apps/cli`：命令行和 MCP。功能都在 `tools.rs` 的一张表里；排查版面用 `bilingual-cli page paper.pdf 3 -o out --mark 200,300`。
 - `extension`：Chrome 扩展。
 
-改名时改 `apps/desktop/src/brand.rs`、`extension/manifest.json` 和 `extension/background.js`。
+改名时改 `crates/library/src/brand.rs`、`extension/manifest.json` 和 `extension/background.js`。
 
 ## 许可
 
-本项目许可未定。依赖的 Darkline 为 MIT 或 Apache-2.0，GPUI Kit 为 Apache-2.0。
+本项目许可未定。依赖的 Darkline 为 MIT 或 Apache-2.0，GPUI Kit 为 Apache-2.0；`apps/desktop/icons` 里的图标来自 Lucide（ISC）。

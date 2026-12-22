@@ -1,0 +1,19 @@
+[package]
+name = "bilingual-library"
+version.workspace = true
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+description = "用户自己的数据：设置、批注、生词本和导出。界面、命令行和 MCP 共用。"
+
+[dependencies]
+bilingual-engine = { path = "../engine" }
+reader-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+jiff = "1"
+
+# DPAPI 加密密钥（config.rs）。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

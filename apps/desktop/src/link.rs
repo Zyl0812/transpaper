@@ -2,7 +2,7 @@
 //!
 //! 任何网页都能发起这个链接，所以这里只认 `open`、只下载 https、限制大小，并且确认内容真是 PDF。
 
-use crate::brand;
+use bilingual_library::{brand, config};
 use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -35,7 +35,7 @@ fn decode(s: &str) -> Option<String> {
 
 /// 下载到缓存目录，返回文件路径。同一地址下载过就直接用。
 pub fn fetch(url: &str) -> Result<PathBuf, String> {
-    let dir = crate::config::cache_dir().join("downloads");
+    let dir = config::cache_dir().join("downloads");
     // 文件名就是标签页标题，区分不同地址的哈希放在目录名里。
     let dir = dir.join(&bilingual_engine::cache::file_hash(url.as_bytes())[..12]);
     let path = dir.join(format!("{}.pdf", stem(url)));

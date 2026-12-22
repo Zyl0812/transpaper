@@ -1,24 +1,32 @@
-//! 内核的命令行入口：不开窗口就能看切分、跑翻译、渲染左右两栏，供验证和排查。
+//! 命令行入口。
 //!
-//! 接口配置取自环境变量 `BILINGUAL_BASE_URL`、`BILINGUAL_MODEL`、`BILINGUAL_API_KEY`。
+//! 给 agent 和脚本用的功能都在 `tools` 的一张表里，这里只把它接到两种用法上：
+//! `bilingual-cli <工具> --参数 值` 输出 JSON，`bilingual-cli mcp` 作为 MCP 服务端。
+//! `segments`、`page`、`lookup` 是排查版面和翻译用的，在 `debug`。
 
-use bilingual_engine::align::{self, Spot};
-use bilingual_engine::provider::Provider;
-use bilingual_engine::segment::{self, Survey};
-use bilingual_engine::session::{Session, Status};
-use reader_core::{Bitmap, CancelToken, Document, Rect, RenderRequest};
-use std::path::{Path, PathBuf};
+mod debug;
+mod mcp;
+mod tools;
+
+use serde_json::{Map, Value};
+use std::io::Write;
 use std::process::ExitCode;
-use std::time::Instant;
-
-const USAGE: &str = "用法：
-  bilingual-cli segments <pdf> <页码>
-  bilingual-cli page <pdf> <页码> -o <输出目录> [--cache <目录>] [--scale 2] [--mark <x>,<y>]
-      翻译一页并写出 left.png、right.png；--mark 用右栏页面坐标（点）查一句，两边都标出来
-  bilingual-cli lookup <pdf> <页码> <x>,<y> <选中的译文> [--cache <目录>]";
 
 fn main() -> ExitCode {
-    match run() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let done = match args.first().map(String::as_str) {
+        None | Some("help" | "--help" | "-h") => {
+            print(&usage());
+            Ok(())
+        }
+        Some("mcp") => {
+            mcp::serve();
+            Ok(())
+        }
+        Some("segments" | "page" | "lookup") => debug::run(&args),
+        Some(name) => tool(name, &args[1..]),
+    };
+    match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
@@ -27,129 +35,63 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<(), String> {
-    let mut words = Vec::new();
-    let (mut out, mut cache, mut scale, mut mark) = (PathBuf::from("."), std::env::temp_dir().join("bilingual-cli"), 2.0f32, None);
-    let mut args = std::env::args().skip(1);
-    while let Some(a) = args.next() {
-        let mut value = || args.next().ok_or_else(|| format!("{a} 缺少参数"));
-        match a.as_str() {
-            "-o" => out = value()?.into(),
-            "--cache" => cache = value()?.into(),
-            "--scale" => scale = value()?.parse().map_err(|_| "--scale 要数字")?,
-            "--mark" => mark = Some(point(&value()?)?),
-            _ => words.push(a),
-        }
-    }
-    let [command, pdf, page, rest @ ..] = words.as_slice() else { return Err(USAGE.into()) };
-    let page = page.parse::<usize>().ok().and_then(|p| p.checked_sub(1)).ok_or("页码从 1 开始")?;
-    match command.as_str() {
-        "segments" => segments(Path::new(pdf), page),
-        "page" => {
-            let s = translated(Path::new(pdf), page, &cache)?;
-            std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-            let (mut left, mut right) = (Vec::new(), Vec::new());
-            if let Some((p, c)) = s.page(page) {
-                let over = c.blocks.iter().filter(|b| b.set.overflow).count();
-                let small = c.blocks.iter().filter(|b| b.set.formula_scale < 0.999).count();
-                println!("{} 段译文，缩小字号 {small} 段，截断 {over} 段，未能隐藏的字形 {}", c.blocks.len(), c.missed);
-                if let Some(spot) = mark.and_then(|m| align::at(&c, m)) {
-                    left = align::source_rects(&p, &c, spot);
-                    right = align::target_rects(&c, spot);
-                }
-            }
-            for (name, doc, marks) in [("left.png", s.left(), left), ("right.png", &s.right().doc, right)] {
-                let t = Instant::now();
-                let mut b = doc.render(&RenderRequest::page(page, scale), &CancelToken::new()).map_err(|e| e.to_string())?;
-                println!("{name} {}x{} 渲染 {:.0} ms", b.width, b.height, t.elapsed().as_secs_f64() * 1e3);
-                tint(&mut b, &marks, scale);
-                save(&out.join(name), &b)?;
-            }
-            println!("右栏文字：\n{}", s.right().doc.text_page(page).map_err(|e| e.to_string())?.text());
-            Ok(())
-        }
-        "lookup" => {
-            let [at, picked] = rest else { return Err(USAGE.into()) };
-            let s = translated(Path::new(pdf), page, &cache)?;
-            let (p, c) = s.page(page).ok_or("这一页没有译文")?;
-            let spot: Spot = align::at(&c, point(at)?).ok_or("这个位置没有译文")?;
-            let card = s.lookup(page, spot, picked, false).map_err(|e| e.to_string())?;
-            println!("{card:#?}\n原文位置：{:?}", align::phrase_rects(&p, &c, spot, &card.counterpart));
-            Ok(())
-        }
-        _ => Err(USAGE.into()),
-    }
+/// 对方提前关掉管道（`| head`）不算错。
+fn print(text: &str) {
+    let _ = writeln!(std::io::stdout(), "{text}");
 }
 
-fn point(s: &str) -> Result<reader_core::Point, String> {
-    let (x, y) = s.split_once(',').ok_or("坐标写作 x,y")?;
-    Ok(reader_core::Point { x: x.parse().map_err(|_| "坐标要数字")?, y: y.parse().map_err(|_| "坐标要数字")? })
-}
-
-fn segments(pdf: &Path, page: usize) -> Result<(), String> {
-    let doc = Document::open(pdf).map_err(|e| e.to_string())?;
-    let c = CancelToken::new();
-    let t = Instant::now();
-    let survey = Survey::new(&doc, &c).map_err(|e| e.to_string())?;
-    let surveyed = t.elapsed();
-    let p = segment::page(&doc, page, &survey, &c).map_err(|e| e.to_string())?;
-    println!("测量 {:.0} ms，切分 {:.0} ms，{} 段", surveyed.as_secs_f64() * 1e3, (t.elapsed() - surveyed).as_secs_f64() * 1e3, p.units.len());
-    for (i, u) in p.units.iter().enumerate() {
-        let r = u.rect;
-        println!(
-            "\n#{i} {:?} {:?} [{:.0} {:.0} {:.0} {:.0}] 下沿 {:.0} 字号 {:.1} 粗{} 衬线{} 缩进 {:.1} {} 行",
-            u.kind,
-            u.align,
-            r.x0,
-            r.y0,
-            r.x1,
-            r.y1,
-            u.floor,
-            u.size,
-            u.bold,
-            u.serif,
-            u.indent,
-            u.lines.len()
-        );
-        for (k, s) in u.sentences.iter().enumerate() {
-            println!("  [{}] {}", k + 1, s.text);
-        }
-        for (k, f) in u.formulas.iter().enumerate() {
-            println!("  v{} = {}", k + 1, f.chars.iter().map(|&c| p.text.chars[c].c).collect::<String>());
+fn usage() -> String {
+    let mut out = String::from("用法：bilingual-cli <命令> [--参数 值]…，结果是 JSON。数组参数可以重复写，对象数组写 JSON。\n");
+    for t in tools::all() {
+        out += &format!("\n{}\n    {}\n", t.name, t.about);
+        let required = t.schema["required"].as_array().cloned().unwrap_or_default();
+        for (k, p) in t.schema["properties"].as_object().into_iter().flatten() {
+            let must = if required.iter().any(|r| r == k) { "（必填）" } else { "" };
+            out += &format!("    --{k}{must}  {}\n", p["description"].as_str().unwrap_or(""));
         }
     }
+    out + "\nmcp\n    作为 MCP 服务端运行（标准输入输出）\n\n排查用：\n" + debug::USAGE
+}
+
+fn tool(name: &str, args: &[String]) -> Result<(), String> {
+    let list = tools::all();
+    let t = list.iter().find(|t| t.name == name).ok_or_else(|| format!("没有这个命令：{name}。运行 bilingual-cli help 看全部命令"))?;
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print(&format!("{}\n{}", t.about, serde_json::to_string_pretty(&t.schema).unwrap_or_default()));
+        return Ok(());
+    }
+    let value = t.call(parse(&t.schema, args)?)?;
+    print(&serde_json::to_string_pretty(&value).unwrap_or_default());
     Ok(())
 }
 
-fn translated(pdf: &Path, page: usize, cache: &Path) -> Result<Session, String> {
-    let env = |k: &str| std::env::var(k).unwrap_or_default();
-    let provider = Provider { base_url: env("BILINGUAL_BASE_URL"), model: env("BILINGUAL_MODEL"), api_key: env("BILINGUAL_API_KEY"), ..Default::default() };
-    let t = Instant::now();
-    let s = Session::open(pdf, None, cache, provider).map_err(|e| e.to_string())?;
-    s.want(vec![page]);
-    s.wait(&[page]);
-    println!("第 {} 页：{:?}，{:.0} ms", page + 1, s.status(page), t.elapsed().as_secs_f64() * 1e3);
-    if let Some(Status::Failed(f)) = s.status(page) {
-        eprintln!("{f}");
-    }
-    Ok(s)
-}
-
-fn tint(b: &mut Bitmap, rects: &[Rect], scale: f32) {
-    for r in rects {
-        for y in (r.y0 * scale).max(0.0) as u32..((r.y1 * scale) as u32).min(b.height) {
-            for x in (r.x0 * scale).max(0.0) as u32..((r.x1 * scale) as u32).min(b.width) {
-                let i = (y * b.width + x) as usize * 4;
-                b.data[i + 2] = (u32::from(b.data[i + 2]) * 110 / 255) as u8;
-            }
+/// 按工具的参数表把命令行拼成 JSON；数字和开关的转换由 `reader_mcp::typed` 做，和 MCP 一致。
+fn parse(schema: &Value, args: &[String]) -> Result<Map<String, Value>, String> {
+    let mut out = Map::new();
+    let mut args = args.iter().peekable();
+    while let Some(a) = args.next() {
+        let name = a.strip_prefix("--").ok_or_else(|| format!("看不懂的参数：{a}"))?;
+        let (name, inline) = name.split_once('=').map_or((name, None), |(n, v)| (n, Some(v.to_string())));
+        let kind = schema["properties"][name]["type"].as_str().ok_or_else(|| format!("没有 --{name} 这个参数"))?;
+        if kind == "boolean" {
+            out.insert(name.into(), Value::String(inline.unwrap_or_else(|| "true".into())));
+            continue;
+        }
+        let value = inline.or_else(|| args.next().cloned()).ok_or_else(|| format!("--{name} 缺少值"))?;
+        if kind != "array" {
+            out.insert(name.into(), Value::String(value));
+            continue;
+        }
+        let mut items = match serde_json::from_str::<Value>(&value) {
+            Ok(Value::Array(a)) => a,
+            Ok(v @ Value::Object(_)) => vec![v],
+            _ => vec![Value::String(value)],
+        };
+        match out.entry(name).or_insert_with(|| Value::Array(Vec::new())) {
+            Value::Array(all) => all.append(&mut items),
+            _ => unreachable!("数组参数只会放进数组"),
         }
     }
-}
-
-fn save(path: &Path, b: &Bitmap) -> Result<(), String> {
-    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-    let mut e = png::Encoder::new(std::io::BufWriter::new(file), b.width, b.height);
-    e.set_color(png::ColorType::Rgba);
-    e.set_depth(png::BitDepth::Eight);
-    e.write_header().and_then(|mut w| w.write_image_data(&b.data)).map_err(|e| e.to_string())
+    reader_mcp::typed(schema, &mut out)?;
+    Ok(out)
 }

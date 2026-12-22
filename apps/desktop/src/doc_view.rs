@@ -1,11 +1,15 @@
 //! 一个打开的文档：左原文、右译文，共用一个相机；句子和词语的双向高亮；划词。
 
+mod notes;
+
 use crate::camera::Camera;
 use crate::tiles::{PageDraw, Tiles, bounds};
 use bilingual_engine::align::{self, Spot};
 use bilingual_engine::provider::{Failure, Provider};
 use bilingual_engine::session::{Session, Status};
 use bilingual_engine::translate::lookup::Card;
+use bilingual_library::config;
+use bilingual_library::notebook::Annotation;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
 use gpui_kit::prelude::*;
@@ -13,6 +17,9 @@ use gpui_kit::{
     App, Bounds, ClipboardItem, Context, CursorStyle, FocusHandle, Focusable, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels,
     Point, ScrollDelta, ScrollEvent, SharedString, Window, canvas, div, fill, px, rgba, size,
 };
+pub use notes::Editing;
+use notes::NoteMark;
+pub use notes::{Book, change, tint};
 use reader_core::{CancelToken, Document, Granularity, LinkTarget, OutlineItem, Rect, SearchHit, SearchOptions, Selection, TextPos};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -71,7 +78,8 @@ pub enum Answer {
 pub struct Picked {
     pub side: Side,
     pub page: usize,
-    pub spot: Spot,
+    /// 所在的句子；划在没有译文的地方（表格、参考文献、还没翻译的页）时没有，只能高亮。
+    pub spot: Option<Spot>,
     pub text: String,
     /// 选区在页面上的外框，卡片挂在它旁边。
     pub at: Rect,
@@ -120,6 +128,14 @@ pub struct DocView {
     pub outline: Vec<TocRow>,
     pub picked: Option<Picked>,
     pub find: Find,
+    /// 这份文档的批注，按页码和页内先后排好。
+    pub notes: Rc<[Annotation]>,
+    /// 批注在两栏里的位置。
+    noted: [Vec<NoteMark>; 2],
+    /// 正在看的那条批注。
+    pub editing: Option<Editing>,
+    /// 打开后要翻到的页；栏的大小还没定时先记着。
+    pending: Option<usize>,
     tiles: Tiles,
     /// 两栏在窗口里的左上角。
     origin: [Point<Pixels>; 2],
@@ -149,14 +165,15 @@ impl DocView {
             }
         })
         .detach();
+        cx.observe_global::<Book>(DocView::load_notes).detach();
         let file = path.to_path_buf();
         // 打开要算整个文件的哈希，大文件要几十毫秒，不占界面线程。
-        let opened = blocking("open", move || Session::open(&file, None, &crate::config::cache_dir(), provider).map_err(|e| e.to_string()));
+        let opened = blocking("open", move || Session::open(&file, None, &config::cache_dir(), provider).map_err(|e| e.to_string()));
         cx.spawn(async move |this, cx| {
             let done = opened.recv().await.unwrap_or_else(|_| Err("打开时出错".into()));
             let _ = this.update(cx, |v: &mut DocView, cx| {
                 match done {
-                    Ok(s) => v.ready(s),
+                    Ok(s) => v.ready(s, cx),
                     Err(e) => v.state = State::Failed(e),
                 }
                 cx.notify();
@@ -173,6 +190,10 @@ impl DocView {
             outline: Vec::new(),
             picked: None,
             find: Find::default(),
+            notes: Rc::new([]),
+            noted: Default::default(),
+            editing: None,
+            pending: None,
             tiles: Tiles::new(move || {
                 let _ = notify.try_send(());
             }),
@@ -205,7 +226,7 @@ impl DocView {
         self.columns == Columns::Both || self.columns == Columns::Only(side)
     }
 
-    fn ready(&mut self, s: Session) {
+    fn ready(&mut self, s: Session, cx: &mut Context<Self>) {
         let (changed, wake) = (self.changed.clone(), self.wake.clone());
         s.on_change(move || {
             changed.store(true, Ordering::Release);
@@ -215,6 +236,7 @@ impl DocView {
         self.outline.clear();
         flatten(&s.left().outline(), 0, &mut self.outline);
         self.state = State::Ready(Arc::new(s));
+        self.load_notes(cx);
         self.want();
     }
 
@@ -225,6 +247,7 @@ impl DocView {
             if self.selection.is_some_and(|(s, _)| s == Side::Right) && self.picked.is_none() {
                 self.selection = None;
             }
+            self.place_notes();
             self.mark();
         }
         cx.notify();
@@ -279,6 +302,10 @@ impl DocView {
     }
 
     pub fn go_to(&mut self, page: usize, top: Option<f32>, cx: &mut Context<Self>) {
+        if self.cam.viewport[1] == 0.0 {
+            self.pending = Some(page);
+            return;
+        }
         self.glide = None;
         self.cam.go_to(page, top);
         self.moved(cx);
@@ -356,6 +383,7 @@ impl DocView {
 
     fn mouse_down(&mut self, side: Side, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        self.close_note(window, cx);
         self.glide = None;
         self.picked = None;
         self.selection = None;
@@ -398,7 +426,7 @@ impl DocView {
             let spot = if side == Side::Right { align::at(&c, p) } else { align::at_source(&src, &c, p) }?;
             Some((side, page, spot))
         });
-        let link = self.link(side, at).is_some();
+        let link = self.link(side, at).is_some() || self.note_at(side, at).is_some();
         if std::mem::replace(&mut self.over_link, link) != link {
             cx.notify();
         }
@@ -415,14 +443,17 @@ impl DocView {
         }
     }
 
-    fn mouse_up(&mut self, side: Side, e: &MouseUpEvent, cx: &mut Context<Self>) {
+    fn mouse_up(&mut self, side: Side, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !std::mem::take(&mut self.dragging) {
             return;
         }
         if self.selection.is_none_or(|(_, s)| s.is_empty()) {
             self.selection = None;
-            if let Some(target) = self.link(side, self.local(side, e.position)) {
+            let at = self.local(side, e.position);
+            if let Some(target) = self.link(side, at) {
                 self.follow(target, cx);
+            } else if let Some(id) = self.note_at(side, at) {
+                self.open_note(&id, side, window, cx);
             }
         } else {
             self.round_to_words();
@@ -486,16 +517,17 @@ impl DocView {
             return;
         };
         let Some((page, rects)) = self.selected().into_iter().max_by_key(|(_, r)| r.len()).filter(|(_, r)| !r.is_empty()) else { return };
-        let Some((src, c)) = session.page(page) else { return };
-        let found = match side {
-            Side::Right => align::picked(&c, &rects),
-            Side::Left => rects.iter().find_map(|r| align::at_source(&src, &c, r.center())).map(|s| (s, text)),
-        };
-        let Some((spot, text)) = found else { return };
+        let done = session.page(page);
+        let found = done.as_ref().and_then(|(src, c)| match side {
+            Side::Right => align::picked(c, &rects),
+            Side::Left => rects.iter().find_map(|r| align::at_source(src, c, r.center())).map(|s| (s, text.clone())),
+        });
+        let (spot, text) = found.map_or((None, text), |(s, t)| (Some(s), t));
+        let source = done.zip(spot).map_or_else(String::new, |((src, c), s)| align::source_text(&src, &c, s));
         let Some(at) = rects.iter().copied().reduce(|a, r| a.union(&r)) else { return };
-        let short = if side == Side::Right { text.chars().count() <= LOOKUP_HAN } else { text.split_whitespace().count() <= LOOKUP_WORDS };
+        let short = spot.is_some() && if side == Side::Right { text.chars().count() <= LOOKUP_HAN } else { text.split_whitespace().count() <= LOOKUP_WORDS };
         self.tickets += 1;
-        self.picked = Some(Picked { side, page, spot, text, at, source: align::source_text(&src, &c, spot), answer: Answer::Idle, ticket: self.tickets });
+        self.picked = Some(Picked { side, page, spot, text, at, source, answer: Answer::Idle, ticket: self.tickets });
         self.mark();
         if short {
             self.ask(cx);
@@ -505,7 +537,8 @@ impl DocView {
     /// 为当前选区查词：释义和对应的原词在同一次请求里。
     pub fn ask(&mut self, cx: &mut Context<Self>) {
         let (Some(session), Some(p)) = (self.session().cloned(), &mut self.picked) else { return };
-        let (page, spot, text, left, ticket) = (p.page, p.spot, p.text.clone(), p.side == Side::Left, p.ticket);
+        let Some(spot) = p.spot else { return };
+        let (page, text, left, ticket) = (p.page, p.text.clone(), p.side == Side::Left, p.ticket);
         p.answer = Answer::Waiting;
         let answer = blocking("lookup", move || session.lookup(page, spot, &text, left));
         cx.spawn(async move |this, cx| {
@@ -523,8 +556,8 @@ impl DocView {
     }
 
     /// 关掉卡片和选区；什么都没开着时返回 `false`。
-    pub fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
-        let open = self.picked.take().is_some() | self.selection.take().is_some();
+    pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let open = self.close_note(window, cx) | self.picked.take().is_some() | self.selection.take().is_some();
         self.mark();
         cx.notify();
         open
@@ -533,7 +566,10 @@ impl DocView {
     /// 重算两栏的高亮。全部是查表，不联网，所以悬停立即有反应。
     fn mark(&mut self) {
         let mut marks: [Vec<Mark>; 2] = Default::default();
-        let target = self.picked.as_ref().map(|p| (p.side, p.page, p.spot)).or(self.hover);
+        let target = match &self.picked {
+            Some(p) => p.spot.map(|s| (p.side, p.page, s)),
+            None => self.hover,
+        };
         if let Some((side, page, spot)) = target
             && let Some((src, c)) = self.session().and_then(|s| s.page(page))
         {
@@ -628,7 +664,11 @@ impl DocView {
 
     // ---- 画 ----
 
-    fn key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // 正在写批注：方向键、空格归输入框，这里只管 Esc。
+        if self.editing.as_ref().is_some_and(|x| x.input.focus_handle(cx).is_focused(window)) && e.keystroke.key != "escape" {
+            return;
+        }
         if e.keystroke.modifiers.modified() && !e.keystroke.modifiers.shift {
             return;
         }
@@ -643,7 +683,7 @@ impl DocView {
             "space" => self.scroll_by([0.0, if e.keystroke.modifiers.shift { -page } else { page }], cx),
             "home" => self.go_to(0, None, cx),
             "end" => self.go_to(self.cam.len().saturating_sub(1), None, cx),
-            "escape" => drop(self.dismiss(cx)),
+            "escape" => drop(self.dismiss(window, cx)),
             _ => return,
         }
         cx.stop_propagation();
@@ -660,6 +700,9 @@ impl DocView {
         let lead = if self.shows(Side::Left) { Side::Left } else { Side::Right };
         if side == lead {
             if self.cam.resize([at.size.width.into(), at.size.height.into()], window.scale_factor()) {
+                if let Some(page) = self.pending.take() {
+                    self.cam.go_to(page, None);
+                }
                 self.want();
             }
             if let Some(y) = self.bar.0.borrow_mut().asked.take() {
@@ -704,7 +747,8 @@ impl DocView {
     fn column(&self, side: Side, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let selection = cx.theme().selection;
-        let mut over: Vec<(usize, Rect, Hsla)> = self.marks[side as usize].iter().map(|m| (m.page, m.rect, rgba(m.color).into())).collect();
+        let mut over: Vec<(usize, Rect, Hsla)> = self.note_quads(side);
+        over.extend(self.marks[side as usize].iter().map(|m| (m.page, m.rect, Hsla::from(rgba(m.color)))));
         if self.find.side == Some(side) {
             let vis = self.cam.visible();
             over.extend(self.find.hits.iter().enumerate().filter(|(_, h)| vis.contains(&h.page)).flat_map(|(i, h)| {
@@ -746,12 +790,12 @@ impl DocView {
             .cursor(if self.over_link && !self.dragging { CursorStyle::PointingHand } else { CursorStyle::IBeam })
             .on_mouse_down(MouseButton::Left, cx.listener(move |v, e, window, cx| v.mouse_down(side, e, window, cx)))
             .on_mouse_move(cx.listener(move |v, e, _, cx| v.mouse_move(side, e, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(move |v, e, _, cx| v.mouse_up(side, e, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(move |v, e, window, cx| v.mouse_up(side, e, window, cx)))
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(move |v, e, _, cx| {
+                cx.listener(move |v, e, window, cx| {
                     if v.selection.is_some_and(|(s, _)| s == side) {
-                        v.mouse_up(side, e, cx)
+                        v.mouse_up(side, e, window, cx)
                     }
                 }),
             )
@@ -769,7 +813,8 @@ impl DocView {
     }
 
     /// 关闭标签页前释放显存。
-    pub fn close(&mut self, window: &mut Window) {
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_note(window, cx);
         self.tiles.clear(window);
     }
 }
@@ -784,7 +829,7 @@ impl Render for DocView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (line, ground, muted) = (theme.border, theme.muted, theme.muted_foreground);
-        let base = div().id("doc").track_focus(&self.focus).size_full().relative().flex().bg(ground).on_key_down(cx.listener(|v, e, _, cx| v.key(e, cx)));
+        let base = div().id("doc").track_focus(&self.focus).size_full().relative().flex().bg(ground).on_key_down(cx.listener(|v, e, window, cx| v.key(e, window, cx)));
         let note = |t: String| div().size_full().flex().items_center().justify_center().text_color(muted).child(t);
         match &self.state {
             State::Opening => return base.child(note("正在打开……".into())),

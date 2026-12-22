@@ -91,6 +91,20 @@ pub struct Page {
     pub picture: bool,
 }
 
+impl Page {
+    /// 把 `{v1}` 占位换成公式里的字符。
+    pub fn readable(&self, u: &Unit, text: &str) -> String {
+        let mut out = text.to_string();
+        for (k, f) in u.formulas.iter().enumerate() {
+            let tag = format!("{{v{}}}", k + 1);
+            if out.contains(&tag) {
+                out = out.replace(&tag, &f.chars.iter().map(|&i| self.text.chars[i].c).collect::<String>());
+            }
+        }
+        out
+    }
+}
+
 /// 图像铺满大半页，而且没有真正画出来的文字。
 fn picture(size: reader_core::Size, text: &TextPage, content: &PageContent) -> bool {
     let covered: f32 = content.images.iter().map(|q| q.bbox().area()).sum();
