@@ -5,15 +5,29 @@
   <p>左栏原版 PDF，右栏保留版式的中文译文，句子与词语双向对照高亮。<br>随用随开：双击 PDF 即读，无需导入，也不会在原文件旁留下任何多余文件。</p>
   <p>
     <a href="https://github.com/Zyl0812/transpaper/releases/latest">下载最新版</a> ·
+    <a href="#致谢">致谢</a> ·
     <a href="#快速开始">快速开始</a> ·
     <a href="#常用操作">常用操作</a> ·
     <a href="#cli-与-mcp给-agent-使用">CLI 与 MCP</a> ·
-    <a href="#从源码构建">从源码构建</a> ·
-    <a href="#致谢">致谢</a>
+    <a href="#从源码构建">从源码构建</a>
   </p>
 </div>
 
+<p align="center">
+  <img src="docs/screenshot.png" alt="TransPaper 双栏对照阅读界面（示例论文：Attention Is All You Need）" width="100%">
+</p>
+
 > 首版专注于 **Windows 平台、英译中** 阅读体验。
+
+---
+
+## 致谢
+
+TransPaper 得以快速实现并保持轻量、原生体验，离不开以下优秀的开源项目，在此由衷感谢：
+
+- **[Darkline](https://github.com/anomalyco/darkline)**：本项目以 Git 子模块（固定提交、未作修改）直接集成了 Darkline 的 PDF 解析、渲染、版面分析、OCR 与 MCP 基础设施，是 TransPaper 的核心基石。
+- **[GPUI Kit](https://github.com/longbridge/gpui-kit)**：提供了高性能、原生流畅的桌面 UI 框架与组件体系，让 Windows 端双栏 PDF 阅读与交互得以优雅实现。
+- **[Lucide](https://lucide.dev/)**：`apps/desktop/icons` 中的 `highlighter.svg` 与 `book-marked.svg` 图标源自 Lucide（ISC 许可）。
 
 ---
 
@@ -143,16 +157,6 @@ cargo build --release -p transpaper-cli
 - 公式识别基于字体、符号和上下标规则而非模型：偶尔会出现漏识别，或将部分短语误判为公式而保留原文。
 - 表格、插图、代码、伪代码和参考文献条目保持原文不翻译。
 - 跨页句子按页边界断开翻译。
-
----
-
-## 致谢
-
-TransPaper 得以快速实现并保持轻量、原生体验，离不开以下优秀的开源项目，在此由衷感谢：
-
-- **[Darkline](https://github.com/anomalyco/darkline)**：本项目以 Git 子模块（固定提交、未作修改）直接集成了 Darkline 的 PDF 解析、渲染、版面分析、OCR 与 MCP 基础设施，是 TransPaper 的核心基石。
-- **[GPUI Kit](https://github.com/longbridge/gpui-kit)**：提供了高性能、原生流畅的桌面 UI 框架与组件体系，让 Windows 端双栏 PDF 阅读与交互得以优雅实现。
-- **[Lucide](https://lucide.dev/)**：`apps/desktop/icons` 中的 `highlighter.svg` 与 `book-marked.svg` 图标源自 Lucide（ISC 许可）。
 
 ---
 
