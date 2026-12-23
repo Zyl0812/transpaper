@@ -7,7 +7,7 @@ use crate::typeset::{Target, placeholder};
 use std::collections::BTreeMap;
 
 /// 改动提示词或协议、使旧译文不再等价时加一（缓存键的一部分）。
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 pub const SYSTEM: &str = "你是严谨的学术翻译，把英文论文逐句译成简体中文。\n\
 规则：\n\
@@ -18,13 +18,31 @@ pub const SYSTEM: &str = "你是严谨的学术翻译，把英文论文逐句译
 5. 使用中文标点，译文通顺简洁，不增不减。标题译成标题，不加句号。\n\
 6. 只有当两句必须合并才通顺时，才把编号写成 [2.1+2.2] 合成一行。";
 
-/// 一批段落的请求正文。`context` 是紧挨在前面的原文，帮助衔接，不翻译。
-pub fn request(units: &[&Unit], context: &str) -> String {
+/// 随请求附上的背景，只帮助理解和衔接，不翻译。
+#[derive(Default)]
+pub struct Context {
+    /// 论文的标题、摘要，每项一行。
+    pub background: String,
+    /// 紧挨在前面的原文。
+    pub above: String,
+    /// 对个别句子的说明（跨页断开的句子）。
+    pub notes: Vec<String>,
+}
+
+/// 一批段落的请求正文。
+pub fn request(units: &[&Unit], context: &Context) -> String {
     let mut out = String::new();
-    if !context.is_empty() {
-        out.push_str("上文（仅供理解，不要翻译）：");
-        out.push_str(context);
-        out.push_str("\n\n请翻译：\n");
+    if !context.background.is_empty() {
+        out.push_str(&format!("论文背景（仅供理解，不要翻译）：\n{}\n", context.background));
+    }
+    if !context.above.is_empty() {
+        out.push_str(&format!("上文（仅供理解，不要翻译）：{}\n\n", context.above));
+    }
+    for note in &context.notes {
+        out.push_str(&format!("注意：{note}\n\n"));
+    }
+    if !out.is_empty() {
+        out.push_str("请翻译：\n");
     }
     for (n, u) in units.iter().enumerate() {
         for (k, s) in u.sentences.iter().enumerate() {
@@ -161,6 +179,13 @@ pub fn punctuate(u: &Unit, targets: &mut [Target]) {
     }
 }
 
+/// 断在页尾的半句：去掉模型补上的句号或省略号。
+pub fn unfinish(u: &Unit, targets: &mut [Target]) {
+    if let Some(t) = targets.iter_mut().find(|t| t.from.contains(&(u.sentences.len() - 1))) {
+        t.text.truncate(t.text.trim_end_matches(['。', '…']).len());
+    }
+}
+
 /// 重试后公式仍对不上：去掉多余的，漏掉的补在它所属句子的句末标点前。公式不会丢，位置可能不理想。
 pub fn mend(u: &Unit, targets: &mut [Target]) {
     let mut seen = vec![false; u.formulas.len()];
@@ -194,6 +219,9 @@ pub fn mend(u: &Unit, targets: &mut [Target]) {
 /// 划词请求：释义和原文对应一次拿到。
 pub mod lookup {
     use super::without_thoughts;
+
+    /// 同上，查词结果的缓存键用。
+    pub const VERSION: u32 = 1;
 
     pub const SYSTEM: &str = "你是双语阅读助手。用户在论文的一句话里选中了一个词或短语。\n\
 只按下面的格式输出，每项一行，不要多余内容：\n\

@@ -5,8 +5,10 @@
 use crate::align::{self, Spot};
 use crate::cache::{self, Cache};
 use crate::compose::{self, Block, Composed};
+use crate::context::{self, Background, Edges};
 use crate::language;
 use crate::provider::{Failure, Provider};
+use crate::queue::Queue;
 use crate::right::Right;
 use crate::segment::{self, Page, Survey, Unit};
 use crate::translate::{self, lookup::Card};
@@ -58,10 +60,14 @@ struct Inner {
     wake: Condvar,
     /// 换模型时加一，旧结果作废。
     epoch: AtomicU64,
-    requests: Gate,
+    /// 首页的标题和摘要，随每个请求带上。
+    background: Mutex<Option<Arc<Background>>>,
+    requests: Queue,
     notify: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     stop: CancelToken,
     closed: AtomicBool,
+    /// 已经在统计全文有多少段。
+    counting: AtomicBool,
 }
 
 #[derive(Default, PartialEq)]
@@ -69,24 +75,6 @@ struct Wanted {
     pages: Vec<usize>,
     /// 要不要译文；不要时只切分、识别，不联网。
     translate: bool,
-}
-
-/// 限制同时进行的请求数。
-struct Gate(Mutex<usize>, Condvar);
-
-impl Gate {
-    fn run<T>(&self, limit: usize, f: impl FnOnce() -> T) -> T {
-        let mut n = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        while *n >= limit.max(1) {
-            n = self.1.wait(n).unwrap_or_else(|e| e.into_inner());
-        }
-        *n += 1;
-        drop(n);
-        let out = f();
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
-        self.1.notify_all();
-        out
-    }
 }
 
 /// 关闭时（最后一个句柄释放）工作线程自行退出。
@@ -98,6 +86,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.inner.closed.store(true, Ordering::Release);
         self.inner.stop.cancel();
+        self.inner.requests.recheck();
         self.inner.wake.notify_all();
     }
 }
@@ -124,10 +113,12 @@ impl Session {
             wanted: Mutex::default(),
             wake: Condvar::new(),
             epoch: AtomicU64::new(0),
-            requests: Gate(Mutex::new(0), Condvar::new()),
+            background: Mutex::default(),
+            requests: Queue::default(),
             notify: Mutex::new(None),
             stop: CancelToken::new(),
             closed: AtomicBool::new(false),
+            counting: AtomicBool::new(false),
         });
         for n in 0..3 {
             let inner = inner.clone();
@@ -154,20 +145,38 @@ impl Session {
         *self.inner.notify.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(f));
     }
 
-    /// 现在需要哪些页，重要的在前。没列出且还没开始的页不再翻译。`translate` 为假时只在本地
+    /// 现在需要哪些页，重要的在前。没列出的页不再翻译，已经发出的请求除外。`translate` 为假时只在本地
     /// 切分和识别（划词、批注要用），不请求模型。
     pub fn want(&self, pages: Vec<usize>, translate: bool) {
+        // 开始翻译了才需要知道全文有多少段；只看原文时不费这个事。
+        if translate && !self.inner.counting.swap(true, Ordering::AcqRel) {
+            let inner = self.inner.clone();
+            let _ = std::thread::Builder::new().name("count".into()).spawn(move || inner.count());
+        }
         let wanted = Wanted { pages, translate };
         let mut w = self.inner.wanted.lock().unwrap_or_else(|e| e.into_inner());
         if *w != wanted {
             *w = wanted;
+            drop(w);
             self.inner.wake.notify_all();
+            self.inner.requests.recheck();
         }
     }
 
     /// 从 `page` 往后看几页，是不是英文；文字太少（比如扫描件还没识别）时返回 `None`。
     pub fn english(&self, page: usize) -> Option<bool> {
         language::english(&self.inner.doc, page)
+    }
+
+    /// 文献名：先信文件自带的标题，不像样时取首页最大的那行标题。会切分首页，放在后台线程调用。
+    pub fn title(&self) -> Option<String> {
+        let i = &self.inner;
+        let tidy = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some(t) = i.doc.info().title.map(|t| tidy(&t)).filter(|t| context::plausible(t)) {
+            return Some(t);
+        }
+        let survey = i.survey.get_or_init(|| Survey::new(&i.doc, &i.stop).ok()).as_ref()?;
+        Some(tidy(&i.background(survey).title)).filter(|t| (3..=300).contains(&t.chars().count()))
     }
 
     pub fn status(&self, page: usize) -> Option<Status> {
@@ -192,6 +201,7 @@ impl Session {
             i.status.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| matches!(s, Status::Done | Status::Cut | Status::Empty { .. }));
         }
         i.wake.notify_all();
+        i.requests.recheck();
     }
 
     /// 一页的切分结果；还没轮到这一页时没有。
@@ -289,26 +299,28 @@ impl Inner {
         let Some(survey) = survey else {
             return self.set(epoch, n, Status::Failed(Failure::Refused("读不出这份文档的文字".into())));
         };
-        let mut cut = segment::page(&self.doc, n, survey, &self.stop);
-        if cut.as_ref().is_ok_and(|p| p.text.chars.is_empty() && !p.content.images.is_empty()) {
+        // 先占住位置，免得后面的页先切分好，把名额都占了。
+        let mut place = Some(self.requests.enqueue(n, 0));
+        let mut cut = self.cut(n, survey);
+        if cut.as_ref().is_ok_and(|p| scanned(p)) {
+            place = None;
             self.set(epoch, n, Status::Recognizing);
             if self.recognize(n) {
-                cut = segment::page(&self.doc, n, survey, &self.stop);
+                cut = self.cut(n, survey);
             }
         }
         let page = match cut {
-            Ok(mut p) => {
-                typeset::widen(&mut p.units);
-                Arc::new(p)
-            }
+            Ok(p) => p,
             Err(e) => return self.set(epoch, n, Status::Failed(Failure::Refused(e.to_string()))),
         };
         if self.epoch.load(Ordering::Acquire) == epoch {
             self.pages.lock().unwrap_or_else(|e| e.into_inner()).insert(n, page.clone());
         }
+        if translate {
+            self.cache.count(n, &page.units);
+        }
         if page.units.is_empty() {
-            let scan = page.text.chars.is_empty() && !page.content.images.is_empty();
-            return self.set(epoch, n, Status::Empty { scan });
+            return self.set(epoch, n, Status::Empty { scan: scanned(&page) });
         }
         if !translate {
             return self.set(epoch, n, Status::Cut);
@@ -337,20 +349,35 @@ impl Inner {
             batches.last_mut().expect("刚放入一批").push(i);
             size += len;
         }
+        let near = |n: Option<usize>| n.filter(|n| *n < self.doc.page_count()).and_then(|n| self.cut(n, survey).ok());
+        let edges = Edges::new(near(n.checked_sub(1)).as_deref(), &page, near(Some(n + 1)).as_deref());
+        let background = self.background(survey);
+        let tickets: Vec<_> = (0..batches.len()).map(|k| self.requests.enqueue(n, k)).collect();
+        drop(place);
+        // 排队期间用户可能已经翻走、关掉译文或换了模型。
+        let rank = |p: usize| {
+            if self.stop.is_cancelled() || self.epoch.load(Ordering::Acquire) != epoch {
+                return None;
+            }
+            let w = self.wanted.lock().unwrap_or_else(|e| e.into_inner());
+            w.pages.iter().position(|x| *x == p).filter(|_| w.translate)
+        };
+        let dropped = AtomicBool::new(false);
         let failure: Mutex<Option<Failure>> = Mutex::new(None);
         let state = Mutex::new(&mut targets);
         std::thread::scope(|scope| {
-            for batch in &batches {
-                let (page, provider, failure, state) = (&page, &provider, &failure, &state);
+            for (batch, ticket) in batches.iter().zip(tickets) {
+                let (page, provider, failure, state, edges, background, rank, dropped) = (&page, &provider, &failure, &state, &edges, &*background, &rank, &dropped);
                 scope.spawn(move || {
-                    let done = self.requests.run(provider.concurrency, || {
-                        // 排队期间用户可能已经翻走、换了模型，或别的批次已确认密钥无效。
-                        let refused = matches!(*failure.lock().unwrap_or_else(|e| e.into_inner()), Some(Failure::Refused(_)));
-                        if refused || self.stop.is_cancelled() || self.epoch.load(Ordering::Acquire) != epoch {
-                            return Ok(Vec::new());
-                        }
-                        self.batch(page, batch, provider)
-                    });
+                    let Some(running) = ticket.enter(provider.concurrency, rank) else {
+                        return dropped.store(true, Ordering::Release);
+                    };
+                    // 别的批次已确认密钥无效，就不必再试。
+                    if matches!(*failure.lock().unwrap_or_else(|e| e.into_inner()), Some(Failure::Refused(_))) {
+                        return;
+                    }
+                    let done = self.batch(page, batch, provider, background, edges);
+                    drop(running);
                     match done {
                         Err(e) => {
                             tracing::warn!("第 {} 页翻译失败：{e}", n + 1);
@@ -372,6 +399,13 @@ impl Inner {
         });
         let left = targets.iter().filter(|t| t.is_none()).count();
         let failure = failure.into_inner().unwrap_or_else(|e| e.into_inner());
+        if left > 0 && dropped.into_inner() && !matches!(failure, Some(Failure::Refused(_))) {
+            // 翻走时没发出的批次：退回只切分好的状态，翻回来再译。
+            self.set(epoch, n, Status::Cut);
+            // 可能已经翻回来了。先拿锁，正要去等的线程不会错过通知。
+            drop(self.wanted.lock().unwrap_or_else(|e| e.into_inner()));
+            return self.wake.notify_all();
+        }
         self.set(
             epoch,
             n,
@@ -381,6 +415,42 @@ impl Inner {
                 None => Status::Failed(Failure::Temporary(format!("有 {left} 段模型没有正确返回"))),
             },
         );
+    }
+
+    /// 数一遍全文有多少段要译，记进缓存供首页算进度。扫描页要识别后才知道，留给 `process`。
+    fn count(&self) {
+        let Some(survey) = self.survey.get_or_init(|| Survey::new(&self.doc, &self.stop).ok()) else { return };
+        for n in 0..self.doc.page_count() {
+            if self.closed.load(Ordering::Acquire) {
+                return;
+            }
+            if !self.cache.counted(n)
+                && let Ok(p) = self.cut(n, survey)
+                && !scanned(&p)
+            {
+                self.cache.count(n, &p.units);
+            }
+        }
+    }
+
+    /// 切分一页；切过的直接用。
+    fn cut(&self, n: usize, survey: &Survey) -> Result<Arc<Page>> {
+        if let Some(p) = self.pages.lock().unwrap_or_else(|e| e.into_inner()).get(&n) {
+            return Ok(p.clone());
+        }
+        let mut p = segment::page(&self.doc, n, survey, &self.stop)?;
+        typeset::widen(&mut p.units);
+        Ok(Arc::new(p))
+    }
+
+    /// 论文的标题和摘要。首页是还没识别的扫描图时先没有，识别后再取。
+    fn background(&self, survey: &Survey) -> Arc<Background> {
+        let mut known = self.background.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = &*known {
+            return b.clone();
+        }
+        let Some(first) = self.cut(0, survey).ok().filter(|p| !scanned(p)) else { return Arc::default() };
+        known.insert(Arc::new(Background::new(&first))).clone()
     }
 
     /// 识别一页扫描图，把文字并进左栏的文字层（左栏因此也能选字、搜索）。
@@ -397,11 +467,9 @@ impl Inner {
     }
 
     /// 翻译一批段落。整批里不合格的段落单独再问一次。
-    fn batch(&self, page: &Page, batch: &[usize], provider: &Provider) -> std::result::Result<Vec<(usize, Vec<Target>)>, Failure> {
+    fn batch(&self, page: &Page, batch: &[usize], provider: &Provider, background: &Background, edges: &Edges) -> std::result::Result<Vec<(usize, Vec<Target>)>, Failure> {
         let units: Vec<&Unit> = batch.iter().map(|&i| &page.units[i]).collect();
-        // 紧挨在前面的一句原文，帮助判断指代和术语。
-        let context = batch[0].checked_sub(1).and_then(|i| page.units[i].sentences.last()).map_or("", |s| s.text.as_str());
-        let answer = provider.ask(translate::SYSTEM, &translate::request(&units, context))?;
+        let answer = provider.ask(translate::SYSTEM, &translate::request(&units, &context::of(background, edges, page, batch)))?;
         let mut out = Vec::new();
         for ((&i, u), t) in batch.iter().zip(&units).zip(translate::parse(&answer, units.len())) {
             let Some(problem) = translate::check(u, &t) else {
@@ -409,7 +477,7 @@ impl Inner {
                 continue;
             };
             tracing::info!("第 {} 页第 {} 段重译：{problem:?}", page.page + 1, i + 1);
-            let again = translate::parse(&provider.ask(translate::SYSTEM, &translate::request(&[*u], ""))?, 1).remove(0);
+            let again = translate::parse(&provider.ask(translate::SYSTEM, &translate::request(&[*u], &context::of(background, edges, page, &[i])))?, 1).remove(0);
             // 两次里挑问题轻的：公式不齐可以修补，缺句不行。
             for mut t in [again, t] {
                 match translate::check(u, &t) {
@@ -420,6 +488,9 @@ impl Inner {
                 out.push((i, t));
                 break;
             }
+        }
+        for (i, t) in out.iter_mut().filter(|(i, _)| edges.cut_off(*i)) {
+            translate::unfinish(&page.units[*i], t);
         }
         Ok(out)
     }
@@ -445,6 +516,11 @@ impl Inner {
             None => tracing::warn!("第 {} 页合成失败", n + 1),
         }
     }
+}
+
+/// 扫描图，还没有文字。
+fn scanned(p: &Page) -> bool {
+    p.text.chars.is_empty() && !p.content.images.is_empty()
 }
 
 /// PP-OCR 模型的位置：Darkline 自己的模型目录，或本机安装的 Darkline 里带的那份。都没有时返回
