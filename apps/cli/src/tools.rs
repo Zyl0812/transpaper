@@ -388,7 +388,7 @@ fn read(a: Value) -> Result<Value, String> {
         return Err(format!("一次最多读 {PAGES} 页，请分几次"));
     }
     let pages: Vec<usize> = (from..to).collect();
-    s.want(pages.clone());
+    s.want(pages.clone(), true);
     s.wait(&pages);
     let rows = pages.iter().map(|&n| {
         let status = match s.status(n) {
@@ -548,7 +548,7 @@ fn look_up(a: Value) -> Result<Value, String> {
     let path = Library::open().locate(&a.document)?;
     let s = session(&path, true)?;
     let n = index(a.page, s.left().page_count())?;
-    s.want(vec![n]);
+    s.want(vec![n], true);
     s.wait(&[n]);
     let Some((p, c)) = s.page(n) else {
         return Err(match s.status(n) {
@@ -584,7 +584,7 @@ fn annotate(a: Value) -> Result<Value, String> {
     let path = Library::open().locate(&a.document)?;
     let s = session(&path, false)?;
     let n = index(a.page, s.left().page_count())?;
-    s.want(vec![n]);
+    s.want(vec![n], true);
     s.wait(&[n]);
     let tp = s.left().text_page(n).map_err(|e| e.to_string())?;
     let done = s.page(n);

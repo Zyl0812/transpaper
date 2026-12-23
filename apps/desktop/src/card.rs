@@ -118,9 +118,9 @@ fn content(p: &Picked, cx: &mut Context<DocView>) -> Vec<AnyElement> {
         Answer::Waiting => {
             vec![h_flex().gap_2().child(Spinner::new().small()).child(div().text_sm().text_color(cx.theme().muted_foreground).child("正在查词……")).into_any_element()]
         }
-        // 没有对应译文的地方，只有高亮可用。
-        Answer::Idle if p.spot.is_none() => vec![line("选中", p.text.chars().take(160).collect::<String>(), cx).into_any_element()],
-        Answer::Idle => vec![line("原文", p.source.clone(), cx).into_any_element(), ask("解释这一段", cx)],
+        // 不能查词的地方，只有高亮可用。
+        Answer::Idle if p.source.is_empty() => vec![line("选中", p.text.chars().take(160).collect::<String>(), cx).into_any_element()],
+        Answer::Idle => vec![line("原文", p.source.clone(), cx).into_any_element(), ask(if p.spot.is_some() { "解释这一段" } else { "翻译这一段" }, cx)],
         Answer::Failed(f) => {
             let text = div().text_sm().text_color(cx.theme().danger).child(f.to_string()).into_any_element();
             let action = if *f == Failure::Unconfigured {

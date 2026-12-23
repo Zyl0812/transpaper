@@ -203,7 +203,11 @@ pub mod lookup {
 释义: 该词或短语的常用中文释义，一行以内\n\
 语境: 它在这句话里的具体含义，一两句中文";
 
+    /// `target` 为空表示这一句还没有译文。
     pub fn request(source: &str, target: &str, picked: &str, picked_is_source: bool) -> String {
+        if target.is_empty() {
+            return format!("英文原句：{source}\n没有中文译句，“对应”一项请填所选内容在这句话里的中文译文\n选中的英文：{picked}");
+        }
         format!("英文原句：{source}\n中文译句：{target}\n选中的{}：{picked}", if picked_is_source { "英文" } else { "中文" })
     }
 

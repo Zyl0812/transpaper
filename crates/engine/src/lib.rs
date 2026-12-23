@@ -9,6 +9,7 @@ pub mod cache;
 pub mod compose;
 pub mod formula;
 pub mod glyphs;
+pub mod language;
 pub mod provider;
 pub mod rewrite;
 pub mod right;

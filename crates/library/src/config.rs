@@ -16,6 +16,8 @@ pub struct Config {
     /// DPAPI 加密后的密钥，十六进制。
     sealed_key: String,
     pub recent: Vec<PathBuf>,
+    /// 打开英文 PDF 时自动双栏翻译；关着时只显示原文。
+    pub auto_translate: bool,
 }
 
 fn dir(var: &str) -> PathBuf {

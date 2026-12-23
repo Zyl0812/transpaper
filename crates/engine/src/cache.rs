@@ -78,9 +78,11 @@ fn unit_key(model: &str, u: &Unit) -> String {
     short(&h)
 }
 
-pub fn card_key(model: &str, source: &str, picked: &str, picked_is_source: bool) -> String {
+/// `paired` 表示查的时候有对应的译句；没有译句时答案里的“对应”是模型自拟的，两种不能混用。
+pub fn card_key(model: &str, source: &str, picked: &str, picked_is_source: bool, paired: bool) -> String {
+    let kind = if paired { "card" } else { "gloss" };
     let mut h = blake3::Hasher::new();
-    h.update(format!("card/{}/zh-CN/{model}/{picked_is_source}\n{source}\n{picked}", translate::VERSION).as_bytes());
+    h.update(format!("{kind}/{}/zh-CN/{model}/{picked_is_source}\n{source}\n{picked}", translate::VERSION).as_bytes());
     short(&h)
 }
 

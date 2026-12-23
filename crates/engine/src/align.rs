@@ -196,6 +196,21 @@ pub fn source_text(page: &Page, c: &Composed, s: Spot) -> String {
     b.targets.get(s.target).map(|t| t.from.iter().filter_map(|&k| u.sentences.get(k)).map(|x| x.text.as_str()).collect::<Vec<_>>().join(" ")).unwrap_or_default()
 }
 
+/// 左栏的矩形所在的原文，用在没有译文的地方：正文取整句，表格、参考文献这类不切句的地方取整行。
+pub fn sentences(tp: &TextPage, page: Option<&Page>, rects: &[Rect]) -> String {
+    let inside = |i: &usize| tp.chars.get(*i).is_some_and(|c| !c.c.is_whitespace() && rects.iter().any(|r| r.contains(c.quad.bbox().center())));
+    let found: Vec<String> = page
+        .into_iter()
+        .flat_map(|p| p.units.iter().flat_map(move |u| u.sentences.iter().map(move |s| (p, u, s))))
+        .filter(|(_, _, s)| s.chars.iter().any(inside))
+        .map(|(p, u, s)| p.readable(u, &s.text))
+        .collect();
+    if !found.is_empty() {
+        return found.join(" ");
+    }
+    flowing(&tp.lines.iter().filter(|l| l.chars.clone().any(|i| inside(&i))).map(|l| tp.text_range(l.chars.clone())).collect::<Vec<_>>().join("\n"))
+}
+
 /// 模型给出的译文片段在右栏的位置（在左栏划词时用）。
 pub fn target_phrase_rects(c: &Composed, s: Spot, phrase: &str) -> Vec<Rect> {
     let Some(b) = c.blocks.get(s.block) else { return Vec::new() };

@@ -22,6 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use transpaper_engine::align::{self, Spot};
+use transpaper_engine::language;
 use transpaper_engine::provider::{Failure, Provider};
 use transpaper_engine::session::{Session, Status};
 use transpaper_engine::translate::lookup::Card;
@@ -78,12 +79,12 @@ pub enum Answer {
 pub struct Picked {
     pub side: Side,
     pub page: usize,
-    /// 所在的句子；划在没有译文的地方（表格、参考文献、还没翻译的页）时没有，只能高亮。
+    /// 所在的句子；划在没有译文的地方（表格、参考文献、没翻译的页）时没有，两栏之间对不上。
     pub spot: Option<Spot>,
     pub text: String,
     /// 选区在页面上的外框，卡片挂在它旁边。
     pub at: Rect,
-    /// 所在的原文句子。
+    /// 所在的原文句子；空的不能查词，只能高亮。
     pub source: String,
     pub answer: Answer,
     /// 区分前后两次划选，迟到的回答不会贴到新的选区上。
@@ -125,6 +126,8 @@ pub struct DocView {
     pub state: State,
     pub cam: Camera,
     pub columns: Columns,
+    /// 打开时要自动翻译，但还没看出是不是英文（扫描件要等识别）。
+    undecided: bool,
     pub outline: Vec<TocRow>,
     pub picked: Option<Picked>,
     pub find: Find,
@@ -154,7 +157,7 @@ pub struct DocView {
 }
 
 impl DocView {
-    pub fn new(path: &Path, provider: Provider, cx: &mut Context<Self>) -> DocView {
+    pub fn new(path: &Path, provider: Provider, auto: bool, cx: &mut Context<Self>) -> DocView {
         let (wake, woken) = async_channel::bounded::<()>(1);
         // 渲染线程和翻译线程只往这个信道里丢一下；攒了多少次都只重画一次。
         cx.spawn(async move |this, cx| {
@@ -168,12 +171,16 @@ impl DocView {
         cx.observe_global::<Book>(DocView::load_notes).detach();
         let file = path.to_path_buf();
         // 打开要算整个文件的哈希，大文件要几十毫秒，不占界面线程。
-        let opened = blocking("open", move || Session::open(&file, None, &config::cache_dir(), provider).map_err(|e| e.to_string()));
+        let opened = blocking("open", move || {
+            let s = Session::open(&file, None, &config::cache_dir(), provider).map_err(|e| e.to_string())?;
+            let english = if auto { s.english(0) } else { Some(false) };
+            Ok((s, english))
+        });
         cx.spawn(async move |this, cx| {
             let done = opened.recv().await.unwrap_or_else(|_| Err("打开时出错".into()));
             let _ = this.update(cx, |v: &mut DocView, cx| {
                 match done {
-                    Ok(s) => v.ready(s, cx),
+                    Ok((s, english)) => v.ready(s, english, cx),
                     Err(e) => v.state = State::Failed(e),
                 }
                 cx.notify();
@@ -186,7 +193,8 @@ impl DocView {
             title: path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into(),
             state: State::Opening,
             cam: Camera::default(),
-            columns: Columns::Both,
+            columns: Columns::Only(Side::Left),
+            undecided: false,
             outline: Vec::new(),
             picked: None,
             find: Find::default(),
@@ -226,7 +234,12 @@ impl DocView {
         self.columns == Columns::Both || self.columns == Columns::Only(side)
     }
 
-    fn ready(&mut self, s: Session, cx: &mut Context<Self>) {
+    /// `english` 为真就双栏翻译，为空表示还看不出来。
+    fn ready(&mut self, s: Session, english: Option<bool>, cx: &mut Context<Self>) {
+        self.undecided = english.is_none();
+        if english == Some(true) {
+            self.columns = Columns::Both;
+        }
         let (changed, wake) = (self.changed.clone(), self.wake.clone());
         s.on_change(move || {
             changed.store(true, Ordering::Release);
@@ -243,6 +256,14 @@ impl DocView {
     /// 后台有新图块或新译文。
     fn woken(&mut self, cx: &mut Context<Self>) {
         if self.changed.swap(false, Ordering::AcqRel) {
+            if self.undecided
+                && let Some(english) = self.session().and_then(|s| s.english(self.cam.current()))
+            {
+                self.undecided = false;
+                if english {
+                    self.set_columns(Columns::Both, cx);
+                }
+            }
             // 译文分批到，已有的高亮按新排版重算；选区里的译文位置可能变了，清掉。
             if self.selection.is_some_and(|(s, _)| s == Side::Right) && self.picked.is_none() {
                 self.selection = None;
@@ -254,6 +275,7 @@ impl DocView {
     }
 
     /// 按视口告诉引擎要哪几页：正在看的最先，然后是看得见的，再预取后一页和前一页。
+    /// 右栏没显示就不翻译。
     pub fn want(&self) {
         let Some(s) = self.session() else { return };
         let (here, count) = (self.cam.current(), self.cam.len());
@@ -263,7 +285,7 @@ impl DocView {
                 pages.push(p);
             }
         }
-        s.want(pages);
+        s.want(pages, self.shows(Side::Right));
     }
 
     pub fn status(&self) -> Option<Status> {
@@ -297,7 +319,16 @@ impl DocView {
     }
 
     pub fn set_columns(&mut self, c: Columns, cx: &mut Context<Self>) {
+        // 用户自己选过了，就不再替他切换。
+        self.undecided = false;
         self.columns = c;
+        // 同一个词现在该去另一栏找：清掉旧结果，再按回车重新搜。
+        if self.find.side.is_some_and(|s| s != self.find_side(&self.find.query)) {
+            if let Some(c) = self.find.cancel.take() {
+                c.cancel();
+            }
+            self.find = Find::default();
+        }
         self.moved(cx);
     }
 
@@ -523,9 +554,15 @@ impl DocView {
             Side::Left => rects.iter().find_map(|r| align::at_source(src, c, r.center())).map(|s| (s, text.clone())),
         });
         let (spot, text) = found.map_or((None, text), |(s, t)| (Some(s), t));
-        let source = done.zip(spot).map_or_else(String::new, |((src, c), s)| align::source_text(&src, &c, s));
+        // 选的是中文就没什么可查的。
+        let foreign = side == Side::Right || !language::mostly_wide(&text);
+        let source = match done.zip(spot) {
+            Some(((src, c), s)) => align::source_text(&src, &c, s),
+            None if side == Side::Left && foreign => session.left().text_page(page).map(|tp| align::sentences(&tp, session.cut(page).as_deref(), &rects)).unwrap_or_default(),
+            None => String::new(),
+        };
         let Some(at) = rects.iter().copied().reduce(|a, r| a.union(&r)) else { return };
-        let short = spot.is_some() && if side == Side::Right { text.chars().count() <= LOOKUP_HAN } else { text.split_whitespace().count() <= LOOKUP_WORDS };
+        let short = !source.is_empty() && foreign && if side == Side::Right { text.chars().count() <= LOOKUP_HAN } else { text.split_whitespace().count() <= LOOKUP_WORDS };
         self.tickets += 1;
         self.picked = Some(Picked { side, page, spot, text, at, source, answer: Answer::Idle, ticket: self.tickets });
         self.mark();
@@ -537,10 +574,15 @@ impl DocView {
     /// 为当前选区查词：释义和对应的原词在同一次请求里。
     pub fn ask(&mut self, cx: &mut Context<Self>) {
         let (Some(session), Some(p)) = (self.session().cloned(), &mut self.picked) else { return };
-        let Some(spot) = p.spot else { return };
-        let (page, text, left, ticket) = (p.page, p.text.clone(), p.side == Side::Left, p.ticket);
+        if p.source.is_empty() {
+            return;
+        }
+        let (page, spot, source, text, left, ticket) = (p.page, p.spot, p.source.clone(), p.text.clone(), p.side == Side::Left, p.ticket);
         p.answer = Answer::Waiting;
-        let answer = blocking("lookup", move || session.lookup(page, spot, &text, left));
+        let answer = blocking("lookup", move || match spot {
+            Some(spot) => session.lookup(page, spot, &text, left),
+            None => session.gloss(&source, &text),
+        });
         cx.spawn(async move |this, cx| {
             let done = answer.recv().await.unwrap_or_else(|_| Err(Failure::Temporary("查词时出错".into())));
             let _ = this.update(cx, |v: &mut DocView, cx| {
@@ -601,13 +643,18 @@ impl DocView {
 
     // ---- 搜索 ----
 
-    /// 查中文搜译文，否则搜原文。从当前页往后找，绕回开头。
+    /// 查中文搜译文，否则搜原文；没显示译文时一律搜原文。
+    fn find_side(&self, query: &str) -> Side {
+        if self.shows(Side::Right) && query.chars().any(|c| matches!(c as u32, 0x3400..=0x9FFF)) { Side::Right } else { Side::Left }
+    }
+
+    /// 从当前页往后找，绕回开头。
     pub fn search(&mut self, query: &str, cx: &mut Context<Self>) {
         let query = query.trim().to_string();
         if let Some(c) = self.find.cancel.take() {
             c.cancel();
         }
-        let side = if query.chars().any(|c| matches!(c as u32, 0x3400..=0x9FFF)) { Side::Right } else { Side::Left };
+        let side = self.find_side(&query);
         self.find = Find { query: query.clone(), side: Some(side), ..Default::default() };
         let Some(doc) = self.doc(side).filter(|_| !query.is_empty()) else { return cx.notify() };
         let (here, count) = (self.cam.current(), self.cam.len());

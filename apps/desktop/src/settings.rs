@@ -5,6 +5,7 @@ use crate::shell::Shell;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, Window, div, px};
@@ -20,6 +21,7 @@ struct Form {
     model: Entity<InputState>,
     key: Entity<InputState>,
     parallel: Entity<InputState>,
+    auto: bool,
     base: Provider,
     testing: bool,
     result: Option<Result<String, String>>,
@@ -30,12 +32,13 @@ pub fn open(window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
-    let p = Shell::config(cx).provider.clone();
+    let (p, auto) = (Shell::config(cx).provider.clone(), Shell::config(cx).auto_translate);
     let form = cx.new(|cx| Form {
         url: cx.new(|cx| InputState::new(window, cx).placeholder("https://…/v1").default_value(p.base_url.clone())),
         model: cx.new(|cx| InputState::new(window, cx).placeholder("模型名，如 deepseek-chat、qwen3:8b").default_value(p.model.clone())),
         key: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("只存在本机，按当前 Windows 用户加密").default_value(p.api_key.clone())),
         parallel: cx.new(|cx| InputState::new(window, cx).default_value(p.concurrency.to_string())),
+        auto,
         base: p,
         testing: false,
         result: None,
@@ -96,6 +99,20 @@ impl Render for Form {
             .child(field("API 密钥（本地模型可留空）", Input::new(&self.key).mask_toggle()))
             .child(field("同时请求数", Input::new(&self.parallel)))
             .children(verdict.map(|(t, c)| div().text_sm().text_color(c).child(t)))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .child(div().text_sm().child("打开时自动翻译英文 PDF"))
+                            .child(div().text_xs().text_color(muted).child("关闭时只显示原文，点工具栏的「双栏对照」再翻译")),
+                    )
+                    .child(Switch::new("auto").accessibility_label("打开时自动翻译英文 PDF").checked(self.auto).on_change(cx.listener(|f, on: &bool, _, cx| {
+                        f.auto = *on;
+                        cx.notify();
+                    }))),
+            )
             .child(h_flex().gap_2().child(div().flex_1().text_sm().text_color(muted).child(format!("双击 PDF 就用 {} 打开", brand::NAME))).child(
                 Button::new("default").small().outline().label(if default { "已是默认" } else { "设为默认" }).disabled(default).on_click(|_, window, cx| {
                     let note = match crate::default_app::register() {
@@ -125,9 +142,9 @@ impl Render for Form {
                     .child(div().flex_1())
                     .child(Button::new("cancel").ghost().label("取消").on_click(|_, window, cx| window.close_dialog(cx)))
                     .child(Button::new("save").primary().label("保存").on_click(cx.listener(|f, _, window, cx| {
-                        let p = f.provider(cx);
+                        let (p, auto) = (f.provider(cx), f.auto);
                         window.close_dialog(cx);
-                        Shell::set_provider(p, cx);
+                        Shell::save(p, auto, cx);
                     }))),
             )
     }

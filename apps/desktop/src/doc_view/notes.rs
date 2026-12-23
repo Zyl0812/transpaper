@@ -121,8 +121,10 @@ impl DocView {
         let (session, doc, source) = (self.session()?.clone(), self.doc(side)?, self.source()?);
         // 查过词的话，另一栏只标对应的那个词，不标整句。
         let phrase = self.picked.as_ref().and_then(|p| if let Answer::Ready(c) = &p.answer { Some(c.counterpart.clone()) } else { None }).filter(|s| !s.is_empty());
+        let selected = self.selected();
+        let single = selected.len() == 1;
         let mut rows = Vec::new();
-        for (page, rects) in self.selected() {
+        for (page, rects) in selected {
             let Some((tp, range)) = doc.text_page(page).ok().and_then(|tp| sel.page_range(page, tp.chars.len()).map(|r| (tp, r))) else { continue };
             if rects.is_empty() {
                 continue;
@@ -131,7 +133,8 @@ impl DocView {
             let done = session.page(page);
             let spots = done.as_ref().map_or_else(Vec::new, |(src, c)| if side == Side::Left { align::spots(src, c, &rects) } else { align::covered(c, &rects) });
             let (rects, quote, translation) = match (&done, spots.as_slice()) {
-                (None, _) | (_, []) => (rects, text, String::new()),
+                // 没有译文的地方，查过词就记下查到的译法。
+                (None, _) | (_, []) => (rects, text, phrase.clone().filter(|_| single).unwrap_or_default()),
                 (Some((src, c)), spots) => {
                     let (source, target): (Vec<String>, Vec<String>) = spots.iter().map(|s| align::plain(src, c, *s)).unzip();
                     let one = if let [s] = spots { Some(*s) } else { None };
@@ -225,8 +228,13 @@ impl DocView {
     fn word(&self) -> Option<Word> {
         let p = self.picked.as_ref()?;
         let Answer::Ready(card) = &p.answer else { return None };
-        let (src, c) = self.session()?.page(p.page)?;
-        let (sentence, translation) = align::plain(&src, &c, p.spot?);
+        let (sentence, translation) = match p.spot {
+            Some(spot) => {
+                let (src, c) = self.session()?.page(p.page)?;
+                align::plain(&src, &c, spot)
+            }
+            None => (p.source.clone(), String::new()),
+        };
         let example = Example { sentence, translation, source: self.source(), page: Some(p.page + 1), ..Default::default() };
         Some(Word::looked_up(&p.text, p.side == Side::Left, card, example))
     }

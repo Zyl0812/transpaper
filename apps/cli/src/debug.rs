@@ -115,7 +115,7 @@ fn translated(pdf: &Path, page: usize, cache: &Path) -> Result<Session, String> 
     let provider = Provider { base_url: env("TRANSPAPER_BASE_URL"), model: env("TRANSPAPER_MODEL"), api_key: env("TRANSPAPER_API_KEY"), ..Default::default() };
     let t = Instant::now();
     let s = Session::open(pdf, None, cache, provider).map_err(|e| e.to_string())?;
-    s.want(vec![page]);
+    s.want(vec![page], true);
     s.wait(&[page]);
     println!("第 {} 页：{:?}，{:.0} ms", page + 1, s.status(page), t.elapsed().as_secs_f64() * 1e3);
     if let Some(Status::Failed(f)) = s.status(page) {

@@ -65,10 +65,11 @@ impl Shell {
         &cx.global::<Shared>().config
     }
 
-    /// 保存模型设置，所有打开的文档换用新模型。
-    pub fn set_provider(p: Provider, cx: &mut App) {
+    /// 保存设置，所有打开的文档换用新模型；自动翻译从下一份打开的文档起生效。
+    pub fn save(p: Provider, auto_translate: bool, cx: &mut App) {
         let g = cx.global_mut::<Shared>();
         g.config.provider = p;
+        g.config.auto_translate = auto_translate;
         g.config.save();
         let shell = g.shell.clone();
         let _ = shell.update(cx, |s, cx| s.docs.clone().iter().for_each(|d| Self::refresh(d, cx)));
@@ -107,8 +108,8 @@ impl Shell {
             return self.activate(i, window, cx);
         }
         cx.global_mut::<Shared>().config.opened(&path);
-        let provider = Self::config(cx).provider.clone();
-        let doc = cx.new(|cx| DocView::new(&path, provider, cx));
+        let (provider, auto) = (Self::config(cx).provider.clone(), Self::config(cx).auto_translate);
+        let doc = cx.new(|cx| DocView::new(&path, provider, auto, cx));
         cx.observe(&doc, |_, _, cx| cx.notify()).detach();
         self.docs.push(doc);
         self.activate(self.docs.len() - 1, window, cx);
@@ -253,7 +254,7 @@ impl Shell {
             .child(div().flex_1())
             .children(self.status(doc, cx))
             .child(column("only-left", IconName::PanelLeft, "只看原文", Columns::Only(Side::Left), cx))
-            .child(column("both", IconName::BookOpen, "双栏对照", Columns::Both, cx))
+            .child(column("both", IconName::BookOpen, "双栏对照（翻译看到的页）", Columns::Both, cx))
             .child(column("only-right", IconName::PanelRight, "只看译文", Columns::Only(Side::Right), cx))
             .child(button("settings", IconName::Settings, "设置（Ctrl+,）").on_click(|_, window, cx| crate::settings::open(window, cx)))
     }
@@ -261,11 +262,14 @@ impl Shell {
     /// 当前页翻译到哪了。
     fn status(&self, doc: &Entity<DocView>, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
+        let reading = !doc.read(cx).shows(Side::Right);
         let (text, color, action): (SharedString, _, Option<Button>) = match doc.read(cx).status()? {
+            // 只看原文时不提翻译的事。
+            Status::Waiting | Status::Working(..) | Status::Failed(_) if reading => return None,
             Status::Waiting => ("正在分析版面……".into(), muted, None),
             Status::Recognizing => ("扫描页，正在识别文字……".into(), muted, None),
             Status::Working(done, all) => (format!("翻译中 {done} / {all} 段").into(), muted, None),
-            Status::Done | Status::Empty { scan: false } => return None,
+            Status::Done | Status::Cut | Status::Empty { scan: false } => return None,
             Status::Empty { scan: true } => ("扫描页，没有认出文字".into(), muted, None),
             Status::Failed(Failure::Unconfigured) => {
                 ("还没有配置翻译模型".into(), muted, Some(Button::new("setup").label("配置").on_click(|_, window, cx| crate::settings::open(window, cx))))
@@ -319,8 +323,10 @@ impl Shell {
     }
 
     fn finder(&self, doc: &Entity<DocView>, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let both = doc.read(cx).shows(Side::Right);
         let f = &doc.read(cx).find;
         let state = match f.current {
+            _ if f.query.is_empty() && !both => "回车搜索。".to_string(),
             _ if f.query.is_empty() => "回车搜索。查中文搜译文，查英文搜原文。".to_string(),
             Some(i) => format!("第 {} 处，共 {} 处{}", i + 1, f.hits.len(), if f.done { "" } else { "……" }),
             None if f.done => "没有找到".into(),
@@ -388,7 +394,7 @@ impl Shell {
             .justify_center()
             .gap_5()
             .child(Icon::default().data(include_bytes!("../icons/logo.svg")).size(px(112.0)))
-            .child(div().text_color(muted).child("打开一篇英文 PDF，右栏显示保留版式的中文译文"))
+            .child(div().text_color(muted).child("打开 PDF 即读；切到「双栏对照」，右栏显示保留版式的中文译文"))
             .child(
                 h_flex().gap_2().child(Button::new("start-open").primary().label("打开 PDF").on_click(cx.listener(|s, _, window, cx| s.pick_files(window, cx)))).child(
                     Button::new("start-setup").outline().label(if configured { "设置" } else { "配置翻译模型" }).on_click(|_, window, cx| crate::settings::open(window, cx)),

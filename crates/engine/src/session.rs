@@ -5,6 +5,7 @@
 use crate::align::{self, Spot};
 use crate::cache::{self, Cache};
 use crate::compose::{self, Block, Composed};
+use crate::language;
 use crate::provider::{Failure, Provider};
 use crate::right::Right;
 use crate::segment::{self, Page, Survey, Unit};
@@ -29,6 +30,8 @@ pub enum Status {
     /// 已译完多少段、共多少段。
     Working(usize, usize),
     Done,
+    /// 只切分好，没有要译文。
+    Cut,
     /// 这一页没有可译的文字；`scan` 表示它是扫描图像，而且没有认出文字。
     Empty {
         scan: bool,
@@ -51,7 +54,7 @@ struct Inner {
     pages: Mutex<HashMap<usize, Arc<Page>>>,
     status: Mutex<HashMap<usize, Status>>,
     /// 界面要的页，按优先级；工作线程从前往后取还没做的。
-    wanted: Mutex<Vec<usize>>,
+    wanted: Mutex<Wanted>,
     wake: Condvar,
     /// 换模型时加一，旧结果作废。
     epoch: AtomicU64,
@@ -59,6 +62,13 @@ struct Inner {
     notify: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     stop: CancelToken,
     closed: AtomicBool,
+}
+
+#[derive(Default, PartialEq)]
+struct Wanted {
+    pages: Vec<usize>,
+    /// 要不要译文；不要时只切分、识别，不联网。
+    translate: bool,
 }
 
 /// 限制同时进行的请求数。
@@ -144,13 +154,20 @@ impl Session {
         *self.inner.notify.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(f));
     }
 
-    /// 现在需要哪些页，重要的在前。没列出且还没开始的页不再翻译。
-    pub fn want(&self, pages: Vec<usize>) {
+    /// 现在需要哪些页，重要的在前。没列出且还没开始的页不再翻译。`translate` 为假时只在本地
+    /// 切分和识别（划词、批注要用），不请求模型。
+    pub fn want(&self, pages: Vec<usize>, translate: bool) {
+        let wanted = Wanted { pages, translate };
         let mut w = self.inner.wanted.lock().unwrap_or_else(|e| e.into_inner());
-        if *w != pages {
-            *w = pages;
+        if *w != wanted {
+            *w = wanted;
             self.inner.wake.notify_all();
         }
+    }
+
+    /// 从 `page` 往后看几页，是不是英文；文字太少（比如扫描件还没识别）时返回 `None`。
+    pub fn english(&self, page: usize) -> Option<bool> {
+        language::english(&self.inner.doc, page)
     }
 
     pub fn status(&self, page: usize) -> Option<Status> {
@@ -172,7 +189,7 @@ impl Session {
             i.status.lock().unwrap_or_else(|e| e.into_inner()).clear();
             i.right.clear();
         } else {
-            i.status.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| matches!(s, Status::Done | Status::Empty { .. }));
+            i.status.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| matches!(s, Status::Done | Status::Cut | Status::Empty { .. }));
         }
         i.wake.notify_all();
     }
@@ -190,15 +207,21 @@ impl Session {
     /// 查词：释义，以及它在原句里对应的片段。阻塞，放在后台线程调用。
     pub fn lookup(&self, page: usize, spot: Spot, picked: &str, picked_is_source: bool) -> std::result::Result<Card, Failure> {
         let (p, c) = self.page(page).ok_or_else(|| Failure::Temporary("这一页还没有译好".into()))?;
-        let b = &c.blocks[spot.block];
-        let t = &b.targets[spot.target];
-        let source = align::source_text(&p, &c, spot);
+        self.ask(&align::source_text(&p, &c, spot), &c.blocks[spot.block].targets[spot.target].text, picked, picked_is_source)
+    }
+
+    /// 在没有译文的地方查原文里的词，`source` 是它所在的句子。阻塞，同上。
+    pub fn gloss(&self, source: &str, picked: &str) -> std::result::Result<Card, Failure> {
+        self.ask(source, "", picked, true)
+    }
+
+    fn ask(&self, source: &str, target: &str, picked: &str, picked_is_source: bool) -> std::result::Result<Card, Failure> {
         let provider = self.inner.provider.read().unwrap_or_else(|e| e.into_inner()).clone();
-        let key = cache::card_key(&provider.model, &source, picked, picked_is_source);
+        let key = cache::card_key(&provider.model, source, picked, picked_is_source, !target.is_empty());
         if let Some(card) = self.inner.cache.card(&key) {
             return Ok(card);
         }
-        let answer = provider.ask(translate::lookup::SYSTEM, &translate::lookup::request(&source, &t.text, picked, picked_is_source))?;
+        let answer = provider.ask(translate::lookup::SYSTEM, &translate::lookup::request(source, target, picked, picked_is_source))?;
         let card = translate::lookup::parse(&answer);
         if card.meaning.is_empty() && card.context.is_empty() {
             return Err(Failure::Temporary("模型没有按格式回答，请再试一次".into()));
@@ -237,26 +260,31 @@ impl Inner {
     /// 工作线程：取一页，做完，再取。
     fn work(&self) {
         loop {
-            let (page, epoch) = {
+            let (page, epoch, translate) = {
                 let mut w = self.wanted.lock().unwrap_or_else(|e| e.into_inner());
                 loop {
                     if self.closed.load(Ordering::Acquire) {
                         return;
                     }
                     let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(p) = w.iter().copied().find(|p| *p < self.doc.page_count() && !status.contains_key(p)) {
+                    let todo = |p: &usize| match status.get(p) {
+                        None => true,
+                        Some(Status::Cut) => w.translate,
+                        Some(_) => false,
+                    };
+                    if let Some(p) = w.pages.iter().copied().find(|p| *p < self.doc.page_count() && todo(p)) {
                         status.insert(p, Status::Waiting);
-                        break (p, self.epoch.load(Ordering::Acquire));
+                        break (p, self.epoch.load(Ordering::Acquire), w.translate);
                     }
                     drop(status);
                     w = self.wake.wait(w).unwrap_or_else(|e| e.into_inner());
                 }
             };
-            self.translate(page, epoch);
+            self.process(page, epoch, translate);
         }
     }
 
-    fn translate(&self, n: usize, epoch: u64) {
+    fn process(&self, n: usize, epoch: u64, translate: bool) {
         let survey = self.survey.get_or_init(|| Survey::new(&self.doc, &self.stop).ok());
         let Some(survey) = survey else {
             return self.set(epoch, n, Status::Failed(Failure::Refused("读不出这份文档的文字".into())));
@@ -281,6 +309,9 @@ impl Inner {
         if page.units.is_empty() {
             let scan = page.text.chars.is_empty() && !page.content.images.is_empty();
             return self.set(epoch, n, Status::Empty { scan });
+        }
+        if !translate {
+            return self.set(epoch, n, Status::Cut);
         }
         let provider = self.provider.read().unwrap_or_else(|e| e.into_inner()).clone();
         let mut targets: Vec<Option<Vec<Target>>> = page.units.iter().map(|u| self.cache.unit(&provider.model, u)).collect();
