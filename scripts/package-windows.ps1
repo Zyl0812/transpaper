@@ -1,19 +1,19 @@
 ﻿<#
 .SYNOPSIS
-    构建 TransPaper Windows 发布包（安装程序、便携压缩包、Chrome 扩展压缩包与 SHA256SUMS.txt）。
+    构建 TransPaper Windows 发布包：默认只生成安装程序和 SHA256SUMS.txt。
 
 .PARAMETER SkipBuild
     跳过 cargo build，直接使用已有的 target\dist 二进制文件。
 
-.PARAMETER OnlyInstaller
-    仅生成 Inno Setup 安装程序（跳过便携 zip 和扩展 zip）。
+.PARAMETER All
+    另外生成便携版 zip 和 Chrome 扩展 zip。
 
 .PARAMETER Profile
     Cargo 构建配置，默认 dist。
 #>
 param(
     [switch]$SkipBuild,
-    [switch]$OnlyInstaller,
+    [switch]$All,
     [string]$Profile = "dist"
 )
 
@@ -85,7 +85,7 @@ try {
     $SetupExe = Join-Path $OutDir "transpaper-v$Version-windows-x86_64-setup.exe"
     $Artifacts = @($SetupExe)
 
-    if (-not $OnlyInstaller) {
+    if ($All) {
         # 4. 打包便携版 zip
         $PortableZip = Join-Path $OutDir "transpaper-v$Version-windows-x86_64.zip"
         $StageDir = Join-Path $OutDir "_stage_portable"
