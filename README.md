@@ -12,9 +12,16 @@
   </p>
 </div>
 
-<p align="center">
-  <img src="docs/screenshot.png" alt="TransPaper 双栏对照阅读界面（示例论文：Attention Is All You Need）" width="100%">
-</p>
+<table>
+  <tr>
+    <th width="50%">论文首页</th>
+    <th width="50%">双栏对照阅读</th>
+  </tr>
+  <tr>
+    <td><a href="docs/screenshot-home.png"><img src="docs/screenshot-home.png" alt="TransPaper 首页：继续阅读、已阅读百分比和翻译状态"></a></td>
+    <td><a href="docs/screenshot.png"><img src="docs/screenshot.png" alt="TransPaper 双栏对照阅读界面（示例论文：Attention Is All You Need）"></a></td>
+  </tr>
+</table>
 
 ---
 
