@@ -401,7 +401,8 @@ fn read(a: Value) -> Result<Value, String> {
     let rows = pages.iter().map(|&n| {
         let status = match s.status(n) {
             Some(Status::Done) => "已翻译".into(),
-            Some(Status::Empty { .. }) => "没有需要翻译的正文".into(),
+            Some(Status::Empty { scan: true }) => "扫描页，没有认出文字；没装识别模型的，在窗口的「设置 → 系统与浏览器」里下载后再试".into(),
+            Some(Status::Empty { scan: false }) => "没有需要翻译的正文".into(),
             Some(Status::Failed(f)) if a.translate => format!("翻译没有完成：{f}"),
             _ if s.page(n).is_some() => "只翻译了一部分".into(),
             _ => "还没有译文".to_string(),

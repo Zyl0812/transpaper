@@ -9,12 +9,13 @@ use crate::context::{self, Background, Edges};
 use crate::language;
 use crate::provider::{Failure, Provider};
 use crate::queue::Queue;
+use crate::recognizer;
 use crate::right::Right;
 use crate::segment::{self, Page, Survey, Unit};
 use crate::translate::{self, lookup::Card};
 use crate::typeset::{self, Target};
 use reader_core::ocr::OcrCacheRef;
-use reader_core::{CancelToken, Document, OcrCache, OcrEngine, OcrParams, Result, TextPage};
+use reader_core::{CancelToken, Document, OcrCache, OcrParams, Result, TextPage};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -49,8 +50,8 @@ struct Inner {
     cache: Cache,
     provider: RwLock<Arc<Provider>>,
     survey: OnceLock<Option<Survey>>,
-    /// 首次遇到扫描页时才加载（模型几十兆）。
-    ocr: OnceLock<Option<OcrEngine>>,
+    /// 识别模型在它下面。
+    cache_root: PathBuf,
     ocr_cache: OcrCacheRef,
     /// 切分好的页，不论有没有译文。
     pages: Mutex<HashMap<usize, Arc<Page>>>,
@@ -106,7 +107,7 @@ impl Session {
             doc,
             provider: RwLock::new(Arc::new(provider)),
             survey: OnceLock::new(),
-            ocr: OnceLock::new(),
+            cache_root: cache_root.into(),
             ocr_cache: OcrCache::new(cache_root.join("ocr"), 64 << 20),
             pages: Mutex::default(),
             status: Mutex::default(),
@@ -210,6 +211,25 @@ impl Session {
         }
         i.wake.notify_all();
         i.requests.recheck();
+    }
+
+    /// 识别模型刚装好：没认出文字的扫描页重新识别。
+    pub fn rescan(&self) {
+        let i = &self.inner;
+        {
+            let mut pages = i.pages.lock().unwrap_or_else(|e| e.into_inner());
+            let mut status = i.status.lock().unwrap_or_else(|e| e.into_inner());
+            status.retain(|n, s| {
+                let blank = *s == Status::Empty { scan: true };
+                if blank {
+                    pages.remove(n);
+                }
+                !blank
+            });
+        }
+        // 先拿锁，正要去等的线程不会错过通知。
+        drop(i.wanted.lock().unwrap_or_else(|e| e.into_inner()));
+        i.wake.notify_all();
     }
 
     /// 一页的切分结果；还没轮到这一页时没有。
@@ -463,9 +483,11 @@ impl Inner {
 
     /// 识别一页扫描图，把文字并进左栏的文字层（左栏因此也能选字、搜索）。
     fn recognize(&self, n: usize) -> bool {
-        let engine = self.ocr.get_or_init(|| OcrEngine::platform_default(models().as_deref(), vec!["en-US".into()], false).map_err(|e| tracing::warn!("文字识别不可用：{e}")).ok());
-        let Some(engine) = engine else { return false };
-        match self.doc.recognize_cached(n, engine, OcrParams { force: true, ..Default::default() }, Some(&self.ocr_cache), &self.stop) {
+        let Some(engine) = recognizer::engine(&self.cache_root) else { return false };
+        // 一次只识别一页：识别一页就能用上多个核，几页一起做总共快不了多少，内存却成倍地占，先看的那页也要等更久。
+        static TURN: Mutex<()> = Mutex::new(());
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        match self.doc.recognize_cached(n, &*engine, OcrParams { force: true, ..Default::default() }, Some(&self.ocr_cache), &self.stop) {
             Ok(page) => page.word_count() > 0,
             Err(e) => {
                 tracing::warn!("第 {} 页识别失败：{e}", n + 1);
@@ -529,15 +551,6 @@ impl Inner {
 /// 扫描图，还没有文字。
 fn scanned(p: &Page) -> bool {
     p.text.chars.is_empty() && !p.content.images.is_empty()
-}
-
-/// PP-OCR 模型的位置：Darkline 自己的模型目录，或本机安装的 Darkline 里带的那份。都没有时返回
-/// `None`，由 Windows 自带的识别顶上（对歪斜、低清的扫描件明显差一些）。
-fn models() -> Option<PathBuf> {
-    let home = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join(".cache/reader-ocr/models"));
-    let installed = std::env::var_os("LOCALAPPDATA").map(|h| PathBuf::from(h).join("Programs/Darkline/ocr-models"));
-    let set = std::env::var_os("READER_OCR_MODELS").map(PathBuf::from);
-    [set, home, installed].into_iter().flatten().find(|d| std::fs::read_dir(d).is_ok_and(|mut f| f.next().is_some()))
 }
 
 /// 默认缓存目录由桌面端给出；命令行可以指定。

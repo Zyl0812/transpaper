@@ -7,6 +7,7 @@ mod default_app;
 mod doc_view;
 mod inbox;
 mod link;
+mod ocr_models;
 mod paper_info;
 mod settings;
 mod shell;

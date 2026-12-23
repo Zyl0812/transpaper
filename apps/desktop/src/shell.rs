@@ -6,6 +6,7 @@ mod panels;
 mod side;
 
 use crate::doc_view::{Book, Columns, DocView, Refs, Shelf, Side, State};
+use crate::ocr_models::{self, State as Models};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
@@ -68,6 +69,7 @@ impl Shell {
         cx.set_global(Shared { config: Config::load(), shell: cx.weak_entity() });
         cx.set_global(Shelf(Papers::open()));
         cx.set_global(Refs(Metas::open()));
+        ocr_models::init(cx);
         let home = home::Home::new(window, cx);
         let mut s = Shell { docs: Vec::new(), active: 0, away: false, home, peek: Default::default(), drawer: None, find, focus: cx.focus_handle() };
         // 关窗口时文档不会逐个关闭，在这里记下各自读到哪了。
@@ -119,6 +121,18 @@ impl Shell {
             });
         }
         cx.refresh_windows();
+    }
+
+    /// 识别模型装好了，开着的扫描件重新识别。
+    pub fn rescan(cx: &mut App) {
+        let shell = cx.global::<Shared>().shell.clone();
+        let _ = shell.update(cx, |s, cx| {
+            for d in &s.docs {
+                if let Some(s) = d.read(cx).session() {
+                    s.rescan();
+                }
+            }
+        });
     }
 
     fn flip_fold(cx: &mut App) {
@@ -349,7 +363,15 @@ impl Shell {
             Status::Recognizing => ("扫描页，正在识别文字……".into(), muted, None),
             Status::Working(done, all) => (format!("翻译中 {done} / {all} 段").into(), muted, None),
             Status::Done | Status::Cut | Status::Empty { scan: false } => return None,
-            Status::Empty { scan: true } => ("扫描页，没有认出文字".into(), muted, None),
+            Status::Empty { scan: true } => {
+                let get = |label: String| Some(Button::new("ocr").label(label).on_click(|_, _, cx| ocr_models::start(cx)));
+                match ocr_models::state(cx) {
+                    Models::Ready => ("扫描页，没有认出文字".into(), muted, None),
+                    Models::Missing => ("扫描页，需要识别模型才能选字和翻译".into(), muted, get(format!("下载（{}）", ocr_models::size()))),
+                    Models::Downloading(n) => (format!("正在下载识别模型 {n}%").into(), muted, None),
+                    Models::Failed(e) => (e.into(), danger, get("重试".into())),
+                }
+            }
             Status::Failed(Failure::Unconfigured) => {
                 ("还没有配置翻译模型".into(), muted, Some(Button::new("setup").label("配置").on_click(|_, window, cx| crate::settings::open(window, cx))))
             }

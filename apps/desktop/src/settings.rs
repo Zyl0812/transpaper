@@ -1,6 +1,7 @@
 //! 设置对话框：左边分类，右边是翻译模型、阅读界面，和系统、浏览器的关联，以及关于。
 
 use crate::doc_view::blocking;
+use crate::ocr_models::{self, State as Models};
 use crate::shell::Shell;
 use crate::update;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -9,7 +10,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, StyledExt, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Div, Entity, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, Div, Entity, SharedString, Window, div, px};
 use transpaper_engine::provider::Provider;
 use transpaper_library::brand;
 
@@ -303,11 +304,21 @@ impl Form {
             };
             window.push_notification(note, cx);
         });
+        let models = ocr_models::state(cx);
+        let (label, hint) = match &models {
+            Models::Missing => ("下载".to_string(), format!("让扫描件也能选字、查词和翻译。约 {}，下载后离线识别", ocr_models::size())),
+            Models::Downloading(n) => (format!("下载中 {n}%"), "可以关掉设置，会在后台继续".into()),
+            Models::Failed(e) => ("重试".into(), e.clone()),
+            Models::Ready => ("已下载".into(), "扫描件会自动离线识别，中英文都支持".into()),
+        };
+        let idle = matches!(models, Models::Missing | Models::Failed(_));
+        let scan = Button::new("ocr").small().outline().label(label).disabled(!idle).on_click(|_, _, cx| ocr_models::start(cx));
         v_flex()
             .gap_3()
             .child(title("系统与浏览器", "这里的操作立即生效，不用点保存。", cx))
             .child(row("默认 PDF 阅读器", "设好之后，双击 PDF 就用它打开", open_with, cx))
             .child(row("从浏览器打开", "配合浏览器扩展，在论文网页上一键打开 PDF", link, cx))
+            .child(row("扫描件识别模型", hint, scan, cx))
             .into_any_element()
     }
 
@@ -373,9 +384,9 @@ fn line(cx: &App) -> Div {
 }
 
 /// 左边说明、右边控件的一行。
-fn row(label: &'static str, hint: &'static str, control: impl IntoElement, cx: &App) -> Div {
+fn row(label: &'static str, hint: impl Into<SharedString>, control: impl IntoElement, cx: &App) -> Div {
     line(cx)
-        .child(v_flex().flex_1().min_w_0().gap_0p5().child(div().text_sm().child(label)).child(div().text_xs().text_color(cx.theme().muted_foreground).child(hint)))
+        .child(v_flex().flex_1().min_w_0().gap_0p5().child(div().text_sm().child(label)).child(div().text_xs().text_color(cx.theme().muted_foreground).child(hint.into())))
         .child(control)
 }
 

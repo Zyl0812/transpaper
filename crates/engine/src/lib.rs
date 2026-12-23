@@ -14,6 +14,7 @@ pub mod language;
 pub mod progress;
 pub mod provider;
 mod queue;
+pub mod recognizer;
 pub mod rewrite;
 pub mod right;
 pub mod segment;
