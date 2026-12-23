@@ -7982,7 +7982,7 @@ dependencies = [
 
 [[package]]
 name = "transpaper-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "png",
  "reader-core",
@@ -7995,7 +7995,7 @@ dependencies = [
 
 [[package]]
 name = "transpaper-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-channel",
  "embed-resource",
@@ -8014,7 +8014,7 @@ dependencies = [
 
 [[package]]
 name = "transpaper-engine"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "blake3",
  "hayro-interpret",
@@ -8030,7 +8030,7 @@ dependencies = [
 
 [[package]]
 name = "transpaper-library"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "jiff 1.1.1",
  "reader-core",
