@@ -493,14 +493,19 @@ impl DocView {
         cx.notify();
     }
 
-    /// 英文按字符拖出来的选区补齐到整词。中文没有词边界，照原样。
+    /// 英文按字符拖出来的选区补齐到整词，双击选中的词去掉两头的标点。中文没有词边界，拖选照原样。
     fn round_to_words(&mut self) {
-        let Some((Side::Left, sel)) = self.selection.filter(|(_, s)| s.granularity == Granularity::Char) else { return };
+        let Some((side, sel)) = self.selection else { return };
+        let round = match (sel.granularity, side) {
+            (Granularity::Char, Side::Left) => align::whole_words,
+            (Granularity::Word, _) => align::bare_word,
+            _ => return,
+        };
         let (a, b) = sel.range();
-        let Some(tp) = self.doc(Side::Left).filter(|_| a.page == b.page).and_then(|d| d.text_page(a.page).ok()) else { return };
-        let r = align::whole_words(&tp, a.index..b.index);
+        let Some(tp) = self.doc(side).filter(|_| a.page == b.page).and_then(|d| d.text_page(a.page).ok()) else { return };
+        let r = round(&tp, a.index..b.index);
         let start = TextPos { index: r.start, ..a };
-        self.selection = Some((Side::Left, Selection { anchor_start: start, anchor_end: start, focus: TextPos { index: r.end, ..b }, ..sel }));
+        self.selection = Some((side, Selection { anchor_start: start, anchor_end: start, focus: TextPos { index: r.end, ..b }, ..sel }));
     }
 
     fn link(&self, side: Side, at: [f32; 2]) -> Option<LinkTarget> {

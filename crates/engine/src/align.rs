@@ -265,6 +265,31 @@ pub fn whole_words(tp: &TextPage, sel: Range<usize>) -> Range<usize> {
     if (start..end).any(letter) { start..end } else { head.map_or(sel.start, |w| w.0)..tail.map_or(sel.end, |w| w.1) }
 }
 
+/// 双击选中的“词”以空白为界，会连着标点：去掉两头的标点和括号。“f(x)” 这样成对的括号留着；
+/// 全是标点时原样返回。
+pub fn bare_word(tp: &TextPage, sel: Range<usize>) -> Range<usize> {
+    let at = |i: usize| tp.chars.get(i).map_or(' ', |c| c.c);
+    let (mut start, mut end) = (sel.start, sel.end);
+    while start < end && matches!(at(start), '(' | '[' | '{' | '"' | '\'' | '“' | '‘' | '（' | '《' | '「' | '【') {
+        start += 1;
+    }
+    while start < end {
+        let opened = |c: char| (start..end).any(|i| at(i) == c);
+        let extra = match at(end - 1) {
+            ')' => !opened('('),
+            ']' => !opened('['),
+            '}' => !opened('{'),
+            '）' => !opened('（'),
+            c => matches!(c, ',' | '.' | ';' | ':' | '!' | '?' | '"' | '\'' | '”' | '’' | '*' | '†' | '‡' | '，' | '。' | '；' | '：' | '！' | '？' | '、' | '》' | '」' | '】'),
+        };
+        if !extra {
+            break;
+        }
+        end -= 1;
+    }
+    if start < end { start..end } else { sel }
+}
+
 /// `i` 前后两个字符同在一行时，返回那一行。行与行之间没有分隔字符，不查就会把上一行末尾和下一行开头
 /// 当成一个词。
 fn same_line(tp: &TextPage, i: usize) -> Option<Range<usize>> {
