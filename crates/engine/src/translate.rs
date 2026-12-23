@@ -221,12 +221,14 @@ pub mod lookup {
     use super::without_thoughts;
 
     /// 同上，查词结果的缓存键用。
-    pub const VERSION: u32 = 1;
+    pub const VERSION: u32 = 2;
 
     pub const SYSTEM: &str = "你是双语阅读助手。用户在论文的一句话里选中了一个词或短语。\n\
 只按下面的格式输出，每项一行，不要多余内容：\n\
 对应: 另一种语言那句里与所选内容对应的连续片段（选中文就抄英文，选英文就抄中文），逐字照抄，不改大小写和词形；没有对应就写“无”\n\
-音标: 英文词的国际音标；短语可省略\n\
+原形: 英文词的词典原形：复数还原成单数，过去式、分词、第三人称单数还原成动词原形，比较级、最高级还原成原级；短语同样还原（neural networks 写 neural network，relies on 写 rely on）；本来就是原形、专有名词、已经独立成词的（如作名词的 training）照抄\n\
+词形: 句中的写法是原形的什么变化，如 复数、过去式、过去分词、现在分词、第三人称单数、比较级；没有变化写“无”\n\
+音标: 原形的国际音标；短语可省略\n\
 词性: 如 n. / v. / adj.；短语写 phr.\n\
 释义: 该词或短语的常用中文释义，一行以内\n\
 语境: 它在这句话里的具体含义，一两句中文";
@@ -243,10 +245,28 @@ pub mod lookup {
     pub struct Card {
         /// 另一栏那句里对应的片段（模型给出的写法）。
         pub counterpart: String,
+        /// 英文词的词典原形，生词本收的是它。
+        #[serde(default)]
+        pub base: String,
+        /// 句中的写法是什么变化（“复数”）；就是原形时为空。
+        #[serde(default)]
+        pub form: String,
         pub phonetic: String,
         pub class: String,
         pub meaning: String,
         pub context: String,
+    }
+
+    impl Card {
+        /// 词条的原形，和句中实际的英文写法。`left` 表示选的是英文；选中文时用模型对上的英文。
+        /// 模型给的原形不像样时就用句中的写法。
+        pub fn entry<'a>(&'a self, picked: &'a str, left: bool) -> (&'a str, &'a str) {
+            let seen = if left || self.counterpart.is_empty() { picked } else { &self.counterpart }.trim();
+            let latin = |s: &str| s.chars().any(|c| c.is_ascii_alphabetic()) && !s.chars().any(|c| c as u32 >= 0x2E80);
+            let base = self.base.trim();
+            let fits = latin(base) && latin(seen) && base.split_whitespace().count() <= seen.split_whitespace().count();
+            (if fits { base } else { seen }, seen)
+        }
     }
 
     pub fn parse(answer: &str) -> Card {
@@ -254,17 +274,17 @@ pub mod lookup {
         let mut open: Option<usize> = None;
         for line in without_thoughts(answer).lines().map(str::trim).filter(|l| !l.is_empty()) {
             let line = line.trim_start_matches(['-', '*', ' ']);
-            let field = ["对应", "音标", "词性", "释义", "语境"].iter().position(|k| line.trim_start_matches('*').starts_with(k));
-            let slots = [&mut card.counterpart, &mut card.phonetic, &mut card.class, &mut card.meaning, &mut card.context];
+            let field = ["对应", "原形", "词形", "音标", "词性", "释义", "语境"].iter().position(|k| line.trim_start_matches('*').starts_with(k));
+            let slots = [&mut card.counterpart, &mut card.base, &mut card.form, &mut card.phonetic, &mut card.class, &mut card.meaning, &mut card.context];
             match field {
                 Some(i) => {
                     let value = line.split_once([':', '：']).map_or("", |(_, v)| v).trim_matches(['*', ' ']);
-                    *slots.into_iter().nth(i).expect("五项之一") = value.to_string();
+                    *slots.into_iter().nth(i).expect("七项之一") = value.to_string();
                     open = Some(i);
                 }
                 None => {
                     if let Some(i) = open {
-                        let slot = slots.into_iter().nth(i).expect("五项之一");
+                        let slot = slots.into_iter().nth(i).expect("七项之一");
                         if !slot.is_empty() {
                             slot.push(' ');
                         }
@@ -273,8 +293,10 @@ pub mod lookup {
                 }
             }
         }
-        if matches!(card.counterpart.as_str(), "无" | "None" | "none") {
-            card.counterpart.clear();
+        for slot in [&mut card.counterpart, &mut card.base, &mut card.form] {
+            if matches!(slot.as_str(), "无" | "None" | "none") {
+                slot.clear();
+            }
         }
         card
     }

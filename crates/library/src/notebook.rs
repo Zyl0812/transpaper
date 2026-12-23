@@ -64,11 +64,10 @@ impl Record for Word {
 }
 
 impl Word {
-    /// 由查词结果生成。`left` 表示划的是英文；划中文时词条用模型对上的英文。
+    /// 由查词结果生成，词条用原形。`left` 表示划的是英文；划中文时用模型对上的英文。
     pub fn looked_up(picked: &str, left: bool, card: &Card, example: Example) -> Word {
-        let word = if left || card.counterpart.is_empty() { picked } else { &card.counterpart };
         Word {
-            word: word.trim().into(),
+            word: card.entry(picked, left).0.into(),
             phonetic: card.phonetic.clone(),
             class: card.class.clone(),
             meaning: if card.meaning.is_empty() && !left { picked.into() } else { card.meaning.clone() },

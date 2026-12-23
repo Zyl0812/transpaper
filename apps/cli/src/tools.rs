@@ -144,7 +144,7 @@ pub fn all() -> Vec<Tool> {
             name: "look_up",
             about: "结合所在句子查一个词的意思（查过的直接用缓存，否则请求模型）。这一页还没翻译时会先翻译。",
             schema: object(
-                json!({"document": text(document), "page": page(), "text": text("要查的英文，或译文里的中文"), "save": flag("顺便加入生词本，默认否")}),
+                json!({"document": text(document), "page": page(), "text": text("要查的英文，或译文里的中文"), "save": flag("顺便加入生词本（收词典原形），默认否")}),
                 &["document", "page", "text"],
             ),
             effect: Effect::Adds,
