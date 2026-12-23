@@ -24,6 +24,10 @@ pub struct Config {
     pub side_hover: bool,
     /// 打开英文 PDF 时自动双栏翻译；关着时只显示原文。
     pub auto_translate: bool,
+    /// 双栏对照时原文在上、译文在下，适合竖屏；关着时左右排。
+    pub stacked: bool,
+    /// 悬停句子的底色（0xRRGGBB，白纸上看到的颜色）；没选过用默认的。
+    pub sentence_color: Option<u32>,
     /// 文献信息只从 PDF 里认，不联网核对编号。
     pub local_meta: bool,
 }

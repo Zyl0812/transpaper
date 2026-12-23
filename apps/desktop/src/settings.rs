@@ -1,16 +1,18 @@
-//! 设置对话框：左边分类，右边是翻译模型、阅读界面，和系统、浏览器的关联，以及关于。
+//! 设置对话框：左边分类，右边是通用（界面和颜色）、翻译模型、阅读，和系统、浏览器的关联，以及关于。
 
-use crate::doc_view::blocking;
+use crate::doc_view::{SENTENCE, blocking, wash};
 use crate::ocr_models::{self, State as Models};
 use crate::shell::Shell;
 use crate::update;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, StyledExt, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Div, Entity, SharedString, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, Div, Entity, Hsla, Rgba, SharedString, Window, div, px, rgb, rgba};
 use transpaper_engine::provider::Provider;
 use transpaper_library::brand;
 
@@ -18,13 +20,17 @@ use transpaper_library::brand;
 const PRESETS: [(&str, &str); 4] =
     [("OpenAI", "https://api.openai.com/v1"), ("DeepSeek", "https://api.deepseek.com/v1"), ("Ollama", "http://localhost:11434/v1"), ("LM Studio", "http://localhost:1234/v1")];
 
+/// 现成的悬停底色；都够淡，盖上去字仍是黑的。
+const COLORS: [(&str, u32); 6] = [("琥珀", SENTENCE), ("黄", 0xfbf2cc), ("绿", 0xd6f0da), ("蓝", 0xd6e6fa), ("粉", 0xfadce6), ("灰", 0xe4e4e4)];
+
 /// 各类设置一样高，切换时对话框不跳动。
-const HEIGHT: f32 = 400.0;
+const HEIGHT: f32 = 440.0;
 /// 标题、底部按钮和对话框四周的留白。
 const CHROME: f32 = 160.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pane {
+    General,
     Model,
     Reading,
     System,
@@ -51,6 +57,9 @@ struct Form {
     side: bool,
     /// 侧栏收起时停上去就浮出来。
     hover: bool,
+    /// 悬停句子的底色。
+    color: u32,
+    custom: Entity<ColorPickerState>,
     base: Provider,
     testing: bool,
     result: Option<Result<String, String>>,
@@ -64,12 +73,21 @@ pub fn open(window: &mut Window, cx: &mut App) {
     }
     let c = Shell::config(cx);
     let (p, auto, check, side, hover) = (c.provider.clone(), c.auto_translate, !c.local_meta, c.side_tabs, c.side_hover);
+    let color = c.sentence_color.unwrap_or(SENTENCE);
     let form = cx.new(|cx| {
         let url = cx.new(|cx| InputState::new(window, cx).placeholder("https://…/v1").default_value(p.base_url.clone()));
         // 手改地址时，上面选中的服务商跟着变。
         cx.observe(&url, |_, _, cx| cx.notify()).detach();
+        let custom = cx.new(|cx| ColorPickerState::new(window, cx).default_value(rgb(color)));
+        cx.subscribe(&custom, |f: &mut Form, _, e: &ColorPickerEvent, cx| {
+            let ColorPickerEvent::Change(Some(c)) = e else { return };
+            f.color = hex(*c);
+            cx.notify();
+        })
+        .detach();
         Form {
-            pane: Pane::Model,
+            // 还没配模型时，多半就是来配它的。
+            pane: if p.configured() { Pane::General } else { Pane::Model },
             url,
             model: cx.new(|cx| InputState::new(window, cx).placeholder("模型名，如 deepseek-chat、qwen3:8b").default_value(p.model.clone())),
             key: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("本地模型可留空").default_value(p.api_key.clone())),
@@ -78,6 +96,8 @@ pub fn open(window: &mut Window, cx: &mut App) {
             check,
             side,
             hover,
+            color,
+            custom,
             base: p,
             testing: false,
             result: None,
@@ -163,8 +183,9 @@ impl Form {
             .gap_1()
             .border_r_1()
             .border_color(cx.theme().border)
+            .child(item(Pane::General, IconName::Settings2, "通用", cx))
             .child(item(Pane::Model, IconName::Bot, "翻译模型", cx))
-            .child(item(Pane::Reading, IconName::BookOpen, "阅读与界面", cx))
+            .child(item(Pane::Reading, IconName::BookOpen, "阅读", cx))
             .child(item(Pane::System, IconName::Globe, "系统与浏览器", cx))
             .child(item(Pane::About, IconName::Info, "关于", cx))
     }
@@ -227,6 +248,78 @@ impl Form {
             .into_any_element()
     }
 
+    fn general(&self, cx: &mut Context<Self>) -> AnyElement {
+        let hover = Switch::new("hover").accessibility_label("鼠标移到侧边栏时自动展开").checked(self.hover).on_change(cx.listener(|f, on: &bool, _, cx| {
+            f.hover = *on;
+            cx.notify();
+        }));
+        let places = h_flex().gap_3().child(self.layout(false, "顶部横栏", cx)).child(self.layout(true, "左侧边栏", cx));
+        v_flex()
+            .gap_3()
+            .child(title("通用", "", cx))
+            .child(line(cx).child(v_flex().gap_2().child(div().text_sm().child("标签位置")).child(places)))
+            // 只对侧边栏有用。
+            .children(self.side.then(|| row("鼠标移到侧边栏时自动展开", "只在侧边栏收起时有用；关闭时点标题栏左边的按钮展开和收起", hover, cx)))
+            .child(self.tone(cx))
+            .into_any_element()
+    }
+
+    /// 悬停底色：现成的几种、自选，和盖在字上的样子。
+    fn tone(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let (ring, line, muted) = (theme.primary, theme.border, theme.muted_foreground);
+        let swatch = |(name, color): (&'static str, u32)| {
+            let on = self.color == color;
+            div()
+                .id(name)
+                .size(px(26.0))
+                .rounded_full()
+                .border_2()
+                .border_color(if on { ring } else { line })
+                .bg(rgb(color))
+                .cursor_pointer()
+                .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+                .on_click(cx.listener(move |f, _, window, cx| {
+                    f.custom.update(cx, |s, cx| s.set_value(rgb(color), window, cx));
+                    f.color = color;
+                    cx.notify();
+                }))
+        };
+        let swatches = COLORS.map(swatch);
+        // 和页面上一样：白纸黑字，色块盖在字上面。
+        let sample = |text: &'static str| {
+            div().relative().px_1().text_sm().text_color(gpui_kit::black()).child(text).child(div().absolute().inset_0().rounded(px(2.0)).bg(rgba(wash(self.color))))
+        };
+        v_flex()
+            .gap_2()
+            .child(
+                v_flex()
+                    .gap_0p5()
+                    .child(div().text_sm().child("悬停句子的底色"))
+                    .child(div().text_xs().text_color(muted).child("指针停在句子上时，两栏对应句的颜色；选得太深会自动调淡，保证字看得清")),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .children(swatches)
+                    .child(div().w(px(1.0)).h(px(18.0)).mx_1().bg(line))
+                    .child(ColorPicker::new(&self.custom).small().accessibility_label("自选悬停底色"))
+                    .child(div().text_xs().text_color(muted).child("自选")),
+            )
+            .child(
+                h_flex()
+                    .gap_3()
+                    .px_3()
+                    .py_2p5()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(line)
+                    .bg(gpui_kit::white())
+                    .child(sample("Attention is all you need."))
+                    .child(sample("你只需要注意力。")),
+            )
+    }
+
     fn reading(&self, cx: &mut Context<Self>) -> AnyElement {
         let auto = Switch::new("auto").accessibility_label("打开时自动翻译英文 PDF").checked(self.auto).on_change(cx.listener(|f, on: &bool, _, cx| {
             f.auto = *on;
@@ -236,22 +329,11 @@ impl Form {
             f.check = *on;
             cx.notify();
         }));
-        let hover = Switch::new("hover").accessibility_label("鼠标移到侧边栏时自动展开").checked(self.hover).on_change(cx.listener(|f, on: &bool, _, cx| {
-            f.hover = *on;
-            cx.notify();
-        }));
         v_flex()
             .gap_3()
-            .child(title("阅读与界面", "", cx))
+            .child(title("阅读", "", cx))
             .child(row("打开时自动翻译英文 PDF", "关闭时只显示原文，点工具栏的「双栏对照」再翻译", auto, cx))
             .child(row("联网核对文献信息", "打开论文时用上面印的 DOI 或 arXiv 编号查作者、年份等，只发送编号", check, cx))
-            .child(v_flex().gap_2().pt_1().child(div().text_sm().child("标签位置")).child(h_flex().gap_3().child(self.layout(false, "顶部横栏", cx)).child(self.layout(
-                true,
-                "左侧边栏",
-                cx,
-            ))))
-            // 只对侧边栏有用。
-            .children(self.side.then(|| row("鼠标移到侧边栏时自动展开", "只在侧边栏收起时有用；关闭时点标题栏左边的按钮展开和收起", hover, cx)))
             .into_any_element()
     }
 
@@ -374,6 +456,11 @@ impl Form {
     }
 }
 
+fn hex(c: Hsla) -> u32 {
+    let c = Rgba::from(c);
+    [c.r, c.g, c.b].into_iter().fold(0, |n, c| n << 8 | (c.clamp(0.0, 1.0) * 255.0).round() as u32)
+}
+
 fn title(text: &'static str, hint: &'static str, cx: &App) -> Div {
     v_flex().gap_0p5().pb_1().child(div().font_semibold().child(text)).children((!hint.is_empty()).then(|| div().text_xs().text_color(cx.theme().muted_foreground).child(hint)))
 }
@@ -395,6 +482,7 @@ impl Render for Form {
         // 窗口矮时内容区跟着变矮、自己滚动，底下的按钮始终看得见。
         let height = px(HEIGHT).min(window.viewport_size().height - px(CHROME)).max(px(160.0));
         let pane = match self.pane {
+            Pane::General => self.general(cx),
             Pane::Model => self.model(cx),
             Pane::Reading => self.reading(cx),
             Pane::System => self.system(cx),
@@ -405,9 +493,14 @@ impl Render for Form {
             .child(h_flex().h(height).items_start().child(self.nav(cx)).child(div().id("pane").flex_1().min_w_0().h_full().pl_5().pr_1().overflow_y_scroll().child(pane)))
             .child(h_flex().gap_2().justify_end().child(Button::new("cancel").ghost().label("取消").on_click(|_, window, cx| window.close_dialog(cx))).child(
                 Button::new("save").primary().label("保存").on_click(cx.listener(|f, _, window, cx| {
-                    let (p, auto, check, side, hover) = (f.provider(cx), f.auto, f.check, f.side, f.hover);
+                    let (p, auto, check, side, hover, color) = (f.provider(cx), f.auto, f.check, f.side, f.hover, f.color);
                     window.close_dialog(cx);
-                    Shell::save(p, auto, !check, side, hover, cx);
+                    Shell::save(cx, |c| {
+                        c.provider = p;
+                        (c.auto_translate, c.local_meta) = (auto, !check);
+                        (c.side_tabs, c.side_hover) = (side, hover);
+                        c.sentence_color = (color != SENTENCE).then_some(color);
+                    });
                 })),
             ))
     }

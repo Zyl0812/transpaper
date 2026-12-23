@@ -1,8 +1,9 @@
-//! 一个打开的文档：左原文、右译文，共用一个相机；句子和词语的双向高亮；划词。
+//! 一个打开的文档：左原文、右译文（也可以上下排），共用一个相机；句子和词语的双向高亮；划词。
 
 mod notes;
 
 use crate::camera::Camera;
+use crate::shell::Shell;
 use crate::tiles::{PageDraw, Tiles, bounds};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle};
@@ -30,9 +31,9 @@ use transpaper_engine::translate::lookup::Card;
 use transpaper_library::config;
 use transpaper_library::notebook::Annotation;
 
-/// 悬停或选中的句子（另一栏的对应句更深）、对应的词语、搜索结果和当前结果。
-const SENTENCE: u32 = 0xffcc004d;
-const SENTENCE_SELF: u32 = 0xffcc0029;
+/// 悬停句子默认的底色：白纸上看到的颜色。
+pub const SENTENCE: u32 = 0xf5e8d1;
+/// 对应的词语、搜索结果和当前结果。
 const PHRASE: u32 = 0xff7a0080;
 const FOUND: u32 = 0x3b82f640;
 const FOUND_HERE: u32 = 0x3b82f699;
@@ -46,6 +47,22 @@ const READ: Duration = Duration::from_secs(2);
 
 /// 连续缩放停下这么久之后，才按新缩放重画图块。
 const SETTLE: Duration = Duration::from_millis(120);
+
+/// 白纸上要看到底色 `paper`（0xRRGGBB），该盖一层什么颜色（0xRRGGBBAA）。色块盖在字上面，会把黑字
+/// 冲淡，所以取能得到这个底色的最低透明度；选得太浓时封顶，底色淡一些，字还看得清。
+pub fn wash(paper: u32) -> u32 {
+    let paper = [16, 8, 0].map(|k| (paper >> k & 0xff) as f32 / 255.0);
+    let a = 1.0 - paper.into_iter().fold(1.0, f32::min);
+    if a == 0.0 {
+        return 0;
+    }
+    paper.map(|c| (c - 1.0 + a) / a).into_iter().chain([a.min(0.2)]).fold(0, |n, c| n << 8 | (c * 255.0).round() as u32)
+}
+
+/// 指针所在的那一栏淡一些，另一栏的对应句更显眼。
+fn fainter(color: u32) -> u32 {
+    color & !0xff | ((color & 0xff) * 3 / 5)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
@@ -293,7 +310,7 @@ impl DocView {
                 self.selection = None;
             }
             self.place_notes();
-            self.mark();
+            self.mark(cx);
         }
         cx.notify();
     }
@@ -491,7 +508,7 @@ impl DocView {
             self.selection = at.map(|i| (side, Selection::start(&tp, i, g)));
             self.dragging = self.selection.is_some();
         }
-        self.mark();
+        self.mark(cx);
         cx.notify();
     }
 
@@ -515,7 +532,7 @@ impl DocView {
         let hit = self.cam.hit(at);
         let spot = hit.and_then(|(page, p)| {
             let (src, c) = self.session()?.page(page)?;
-            let spot = if side == Side::Right { align::at(&c, p) } else { align::at_source(&src, &c, p) }?;
+            let spot = if side == Side::Right { align::at(&c, p) } else { align::near_source(&src, &c, p) }?;
             Some((side, page, spot))
         });
         let link = self.link(side, at).is_some() || self.note_at(side, at).is_some();
@@ -529,7 +546,7 @@ impl DocView {
         if self.hover != spot {
             self.hover = spot;
             if self.picked.is_none() {
-                self.mark();
+                self.mark(cx);
                 cx.notify();
             }
         }
@@ -631,7 +648,7 @@ impl DocView {
         let short = !source.is_empty() && foreign && if side == Side::Right { text.chars().count() <= LOOKUP_HAN } else { text.split_whitespace().count() <= LOOKUP_WORDS };
         self.tickets += 1;
         self.picked = Some(Picked { side, page, spot, text, at, source, answer: Answer::Idle, ticket: self.tickets });
-        self.mark();
+        self.mark(cx);
         if short {
             self.ask(cx);
         }
@@ -654,7 +671,7 @@ impl DocView {
             let _ = this.update(cx, |v: &mut DocView, cx| {
                 if let Some(p) = v.picked.as_mut().filter(|p| p.ticket == ticket) {
                     p.answer = done.map_or_else(Answer::Failed, Answer::Ready);
-                    v.mark();
+                    v.mark(cx);
                     cx.notify();
                 }
             });
@@ -666,14 +683,15 @@ impl DocView {
     /// 关掉卡片和选区；什么都没开着时返回 `false`。
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let open = self.close_note(window, cx) | self.picked.take().is_some() | self.selection.take().is_some();
-        self.mark();
+        self.mark(cx);
         cx.notify();
         open
     }
 
     /// 重算两栏的高亮。全部是查表，不联网，所以悬停立即有反应。
-    fn mark(&mut self) {
+    pub fn mark(&mut self, cx: &App) {
         let mut marks: [Vec<Mark>; 2] = Default::default();
+        let color = wash(Shell::config(cx).sentence_color.unwrap_or(SENTENCE));
         let target = match &self.picked {
             Some(p) => p.spot.map(|s| (p.side, p.page, s)),
             None => self.hover,
@@ -683,7 +701,7 @@ impl DocView {
         {
             let mut add = |to: Side, rects: Vec<Rect>, color: u32| marks[to as usize].extend(rects.into_iter().map(|rect| Mark { page, rect, color }));
             for (to, rects) in [(Side::Left, align::source_rects(&src, &c, spot)), (Side::Right, align::target_rects(&c, spot))] {
-                add(to, rects, if to == side { SENTENCE_SELF } else { SENTENCE });
+                add(to, rects, if to == side { fainter(color) } else { color });
             }
             if let Some(p) = &self.picked {
                 // 模型还没答时，数字、缩写这类两边写法相同的词先在本地对上。
@@ -805,7 +823,7 @@ impl DocView {
     /// 布局得到栏的位置后准备这一帧。两栏等宽，以先布局的那栏为准。
     fn prepare(&mut self, side: Side, at: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Vec<PageDraw> {
         self.origin[side as usize] = at.origin;
-        // 滚动条贴在整个阅读区的右边，不是左栏的右边。
+        // 滚动条贴在整个阅读区的右边，不是左栏的右边；上下排时贯通两栏。
         if side == Side::Right || !self.shows(Side::Right) {
             let first = if self.shows(Side::Left) { self.origin[0] } else { at.origin };
             self.bar.0.borrow_mut().view = Bounds::from_corners(first, at.bottom_right());
@@ -813,6 +831,8 @@ impl DocView {
         let lead = if self.shows(Side::Left) { Side::Left } else { Side::Right };
         if side == lead {
             if self.cam.resize([at.size.width.into(), at.size.height.into()], window.scale_factor()) {
+                // 目标位置是按原来的缩放算的。
+                self.glide = None;
                 match self.pending.take() {
                     Some((page, Goal::Page)) => self.cam.go_to(page, None),
                     Some((page, Goal::Place(offset))) => self.cam.return_to(page, offset),
@@ -843,7 +863,7 @@ impl DocView {
             }
             self.linger(cx);
             let mut b = self.bar.0.borrow_mut();
-            (b.at, b.height) = (self.cam.scroll[1], self.cam.height());
+            (b.at, b.height, b.pane) = (self.cam.scroll[1], self.cam.height(), self.cam.viewport[1]);
         }
         let Some(s) = self.session().cloned() else { return Vec::new() };
         let steady = self.zoomed.is_none_or(|t| t.elapsed() >= SETTLE);
@@ -900,8 +920,8 @@ impl DocView {
         div()
             .id(if side == Side::Left { "left" } else { "right" })
             .flex_1()
-            .h_full()
             .min_w_0()
+            .min_h_0()
             .overflow_hidden()
             .cursor(if self.over_link && !self.dragging { CursorStyle::PointingHand } else { CursorStyle::IBeam })
             .on_mouse_down(MouseButton::Left, cx.listener(move |v, e, window, cx| v.mouse_down(side, e, window, cx)))
@@ -953,10 +973,16 @@ impl Render for DocView {
             State::Failed(e) => return base.child(note(format!("打不开这个文件：{e}"))),
             State::Ready(_) => {}
         }
+        let stacked = Shell::config(cx).stacked;
         let left = self.shows(Side::Left).then(|| self.column(Side::Left, cx).into_any_element());
         let right = self.shows(Side::Right).then(|| self.column(Side::Right, cx).into_any_element());
-        let divider = (left.is_some() && right.is_some()).then(|| div().w(px(1.0)).h_full().bg(line));
-        base.children(left).children(divider).children(right).child(div().absolute().inset_0().child(Scrollbar::vertical(&self.bar))).children(crate::card::card(self, cx))
+        let divider = (left.is_some() && right.is_some()).then(|| div().flex_shrink_0().map(|d| if stacked { d.h(px(1.0)) } else { d.w(px(1.0)) }).bg(line));
+        base.when(stacked, |d| d.flex_col())
+            .children(left)
+            .children(divider)
+            .children(right)
+            .child(div().absolute().inset_0().child(Scrollbar::vertical(&self.bar)))
+            .children(crate::card::card(self, cx))
     }
 }
 
@@ -969,6 +995,8 @@ struct BarState {
     view: Bounds<Pixels>,
     at: f32,
     height: f32,
+    /// 一栏的高度。
+    pane: f32,
     asked: Option<f32>,
 }
 
@@ -986,7 +1014,8 @@ impl ScrollbarHandle for Bar {
     }
     fn content_size(&self) -> gpui_kit::Size<Pixels> {
         let b = self.0.borrow();
-        size(b.view.size.width, px(b.height))
+        // 上下排时滚动条比一栏高，补上差的部分，拖到底才正好是文档末尾。
+        size(b.view.size.width, b.view.size.height + px(b.height - b.pane))
     }
 }
 

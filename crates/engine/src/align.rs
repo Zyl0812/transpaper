@@ -19,7 +19,7 @@ pub struct Spot {
 pub fn at(c: &Composed, p: Point) -> Option<Spot> {
     c.blocks.iter().enumerate().find_map(|(block, b)| {
         let size = b.set.size;
-        let near = |q: &&Placed| p.y >= q.baseline - 1.15 * size && p.y <= q.baseline + 0.5 * size;
+        let near = |q: &&Placed| p.y >= q.baseline - 1.2 * size && p.y <= q.baseline + 0.55 * size;
         let distance = |q: &Placed| (q.x - p.x).max(p.x - q.x - q.width).max(0.0) + 0.01 * (q.baseline - 0.35 * size - p.y).abs();
         let best = b.set.placed.iter().filter(near).min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
         (distance(best) < 1.5 * size).then_some(Spot { block, target: best.target })
@@ -32,6 +32,28 @@ pub fn at_source(page: &Page, c: &Composed, p: Point) -> Option<Spot> {
     c.blocks.iter().enumerate().find_map(|(block, b)| {
         let s = page.units[b.unit].sentences.iter().position(|s| s.chars.binary_search(&i).is_ok())?;
         Some(Spot { block, target: b.targets.iter().position(|t| t.from.contains(&s))? })
+    })
+}
+
+/// 同 `at_source`，但词与词、行与行之间的空隙归最近的字，移动时高亮不闪。
+pub fn near_source(page: &Page, c: &Composed, p: Point) -> Option<Spot> {
+    at_source(page, c, p).or_else(|| {
+        let mut best: Option<((bool, f32), Spot)> = None;
+        for (block, b) in c.blocks.iter().enumerate() {
+            let u = &page.units[b.unit];
+            for (target, t) in b.targets.iter().enumerate() {
+                for &i in t.from.iter().filter_map(|&k| u.sentences.get(k)).flat_map(|s| &s.chars) {
+                    let r = page.text.chars[i].quad.bbox();
+                    let (dx, dy) = ((r.x0 - p.x).max(p.x - r.x1).max(0.0), (r.y0 - p.y).max(p.y - r.y1).max(0.0));
+                    // 同一行的优先：词间的空隙不能归到上一行或下一行的句子。
+                    let far = (dy > 0.0, dx + 4.0 * dy);
+                    if dx < 1.5 * u.size && dy < 0.6 * u.size && best.is_none_or(|(d, _)| far < d) {
+                        best = Some((far, Spot { block, target }));
+                    }
+                }
+            }
+        }
+        best.map(|b| b.1)
     })
 }
 

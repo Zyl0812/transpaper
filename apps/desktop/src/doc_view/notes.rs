@@ -244,7 +244,7 @@ impl DocView {
         }
         (self.picked, self.selection) = (None, None);
         self.load_notes(cx);
-        self.mark();
+        self.mark(cx);
         Some(first)
     }
 

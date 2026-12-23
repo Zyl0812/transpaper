@@ -15,7 +15,7 @@ use gpui_kit::component::{ActiveTheme, Icon, IconName, Selectable, Sizable, Titl
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, ExternalPaths, Global, MouseButton, PathPromptOptions, SharedString, WeakEntity, Window, actions, div, px};
 use std::path::{Path, PathBuf};
-use transpaper_engine::provider::{Failure, Provider};
+use transpaper_engine::provider::Failure;
 use transpaper_engine::session::Status;
 use transpaper_library::config::Config;
 use transpaper_library::meta::{Meta, Metas};
@@ -87,18 +87,17 @@ impl Shell {
         &cx.global::<Shared>().config
     }
 
-    /// 保存设置，所有打开的文档换用新模型；自动翻译从下一份打开的文档起生效。
-    pub fn save(p: Provider, auto_translate: bool, local_meta: bool, side_tabs: bool, side_hover: bool, cx: &mut App) {
+    /// 保存设置，所有打开的文档换用新模型和新底色；自动翻译从下一份打开的文档起生效。
+    pub fn save(cx: &mut App, change: impl FnOnce(&mut Config)) {
         let g = cx.global_mut::<Shared>();
-        g.config.provider = p;
-        g.config.auto_translate = auto_translate;
-        g.config.local_meta = local_meta;
-        g.config.side_tabs = side_tabs;
-        g.config.side_hover = side_hover;
+        change(&mut g.config);
         g.config.save();
         let shell = g.shell.clone();
         let _ = shell.update(cx, |s, cx| {
-            s.docs.clone().iter().for_each(|d| Self::refresh(d, cx));
+            for d in s.docs.clone() {
+                Self::refresh(&d, cx);
+                d.update(cx, |d, cx| d.mark(cx));
+            }
             // 换了模型，进度要重新算。
             s.survey(cx);
             cx.notify();
@@ -139,6 +138,14 @@ impl Shell {
         let config = &mut cx.global_mut::<Shared>().config;
         config.side_folded = !config.side_folded;
         config.save();
+    }
+
+    /// 双栏对照在左右排和上下排之间切换；记在设置里，所有文档一起变。
+    fn flip_stacked(cx: &mut Context<Self>) {
+        let config = &mut cx.global_mut::<Shared>().config;
+        config.stacked = !config.stacked;
+        config.save();
+        cx.notify();
     }
 
     /// 离开正在看的文档之前，记下读到哪了。
@@ -312,6 +319,16 @@ impl Shell {
         let column = |id: &'static str, icon: IconName, tip: &'static str, c: Columns, cx: &mut Context<Self>| {
             button(id, icon, tip).selected(columns == c).on_click(cx.listener(move |s, _, _, cx| s.with(cx, |d, cx| d.set_columns(c, cx))))
         };
+        let stacked = Self::config(cx).stacked;
+        let icon = if stacked { Icon::default().data(include_bytes!("../icons/rows-2.svg")) } else { IconName::BookOpen.into() };
+        let tip = match (columns == Columns::Both, stacked) {
+            (false, _) => "双栏对照（翻译看到的页）",
+            (true, false) => "双栏对照：左右排，再点改为上下排",
+            (true, true) => "双栏对照：上下排，再点改为左右排",
+        };
+        let both = button("both", icon, tip)
+            .selected(columns == Columns::Both)
+            .on_click(cx.listener(move |s, _, _, cx| if columns == Columns::Both { Self::flip_stacked(cx) } else { s.with(cx, |d, cx| d.set_columns(Columns::Both, cx)) }));
         let label = |t: String| div().text_sm().text_color(muted).px_1().child(t);
         h_flex()
             .h(px(40.0))
@@ -347,7 +364,7 @@ impl Shell {
             .child(div().flex_1())
             .children(self.status(doc, cx))
             .child(column("only-left", IconName::PanelLeft, "只看原文", Columns::Only(Side::Left), cx))
-            .child(column("both", IconName::BookOpen, "双栏对照（翻译看到的页）", Columns::Both, cx))
+            .child(both)
             .child(column("only-right", IconName::PanelRight, "只看译文", Columns::Only(Side::Right), cx))
             .child(button("settings", IconName::Settings, "设置（Ctrl+,）").on_click(|_, window, cx| crate::settings::open(window, cx)))
     }

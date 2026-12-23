@@ -31,7 +31,7 @@ TransPaper 得以快速实现并保持轻量、原生体验，离不开以下优
 
 - **[Darkline](https://github.com/anomalyco/darkline)**：基于 Darkline 的 PDF 解析、渲染、版面分析、OCR 与 MCP 基础设施构建，为 TransPaper 提供了稳定高效的底层能力。
 - **[GPUI Kit](https://github.com/longbridge/gpui-kit)**：提供了高性能、原生流畅的桌面 UI 框架与组件体系，让 Windows 端双栏 PDF 阅读与交互得以优雅实现。
-- **[Lucide](https://lucide.dev/)**：`apps/desktop/icons` 中的 `highlighter.svg`、`book-marked.svg` 与 `house.svg` 图标源自 Lucide（ISC 许可）。
+- **[Lucide](https://lucide.dev/)**：`apps/desktop/icons` 中的 `highlighter.svg`、`book-marked.svg`、`house.svg` 与 `rows-2.svg` 图标源自 Lucide（ISC 许可）。
 
 ---
 
@@ -88,12 +88,13 @@ TransPaper 得以快速实现并保持轻量、原生体验，离不开以下优
 | 操作 | 效果 |
 | --- | --- |
 | 工具栏的「双栏对照」/「只看原文」 | 开始翻译看到的页 / 回到单栏并停止翻译后面的页 |
-| 指针悬停在任一栏的句子上 | 另一栏的对应句立即高亮（不联网） |
+| 双栏时再点「双栏对照」 | 在左右排和上下排之间切换（竖屏适合上下排），下次打开沿用 |
+| 指针悬停在任一栏的句子上 | 另一栏的对应句立即高亮（不联网）；底色可在「设置 → 通用」里换 |
 | 划选词或短语 | 弹出释义卡片（一次请求），单栏时也能用；双栏时另一栏的对应词深色高亮 |
 | 划选较长的内容 | 只高亮并显示原文；点「解释这一段」（还没译的地方是「翻译这一段」）才请求模型 |
 | 划选后点颜色圆点 | 添加高亮，两栏同时标出并保存 |
 | 点击已有的高亮 | 写批注、换颜色或删除 |
-| 释义卡片里点「加入生词本」 | 连同例句、译文和出处一起收下 |
+| 释义卡片里点「加入生词本」 | 收下词典原形（networks 收为 network、went 收为 go），连同例句、译文和出处 |
 | 工具栏的荧光笔 / 书签图标 | 打开批注列表 / 生词本；右上角可「导出」 |
 | `Ctrl+滚轮`、`Ctrl+=` / `Ctrl+-` / `Ctrl+0` | 缩放、适合栏宽 |
 | `Ctrl+F`，`F3` / `Shift+F3` | 搜索；双栏时输入中文搜译文、输入英文搜原文，单栏时搜原文 |
