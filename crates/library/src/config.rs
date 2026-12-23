@@ -16,6 +16,10 @@ pub struct Config {
     /// DPAPI 加密后的密钥，十六进制。
     sealed_key: String,
     pub recent: Vec<PathBuf>,
+    /// 标签放在左侧栏；关着时在标题栏横排。
+    pub side_tabs: bool,
+    /// 侧栏收成一列小方标。
+    pub side_folded: bool,
     /// 打开英文 PDF 时自动双栏翻译；关着时只显示原文。
     pub auto_translate: bool,
 }
@@ -64,6 +68,11 @@ impl Config {
         self.recent.retain(|p| p != path);
         self.recent.insert(0, path.to_path_buf());
         self.recent.truncate(RECENT);
+        self.save();
+    }
+
+    pub fn forget(&mut self, path: &Path) {
+        self.recent.retain(|p| p != path);
         self.save();
     }
 }

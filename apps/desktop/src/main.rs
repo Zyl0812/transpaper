@@ -10,6 +10,7 @@ mod link;
 mod settings;
 mod shell;
 mod tiles;
+mod update;
 
 use gpui_kit::component::{Theme, TitleBar};
 use gpui_kit::prelude::*;

@@ -1,14 +1,15 @@
-//! 设置对话框：翻译模型，以及和系统、浏览器的关联。
+//! 设置对话框：左边分类，右边是翻译模型、阅读界面，和系统、浏览器的关联，以及关于。
 
 use crate::doc_view::blocking;
 use crate::shell::Shell;
+use crate::update;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, StyledExt, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, Div, Entity, Window, div, px};
 use transpaper_engine::provider::Provider;
 use transpaper_library::brand;
 
@@ -16,15 +17,39 @@ use transpaper_library::brand;
 const PRESETS: [(&str, &str); 4] =
     [("OpenAI", "https://api.openai.com/v1"), ("DeepSeek", "https://api.deepseek.com/v1"), ("Ollama", "http://localhost:11434/v1"), ("LM Studio", "http://localhost:1234/v1")];
 
+/// 各类设置一样高，切换时对话框不跳动。
+const HEIGHT: f32 = 400.0;
+/// 标题、底部按钮和对话框四周的留白。
+const CHROME: f32 = 160.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Model,
+    Reading,
+    System,
+    About,
+}
+
+/// 检查更新的结果。
+enum Update {
+    Checking,
+    Latest,
+    Newer(String),
+    Failed(String),
+}
+
 struct Form {
+    pane: Pane,
     url: Entity<InputState>,
     model: Entity<InputState>,
     key: Entity<InputState>,
     parallel: Entity<InputState>,
     auto: bool,
+    side: bool,
     base: Provider,
     testing: bool,
     result: Option<Result<String, String>>,
+    update: Option<Update>,
 }
 
 /// 在当前窗口打开设置。
@@ -32,18 +57,27 @@ pub fn open(window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
-    let (p, auto) = (Shell::config(cx).provider.clone(), Shell::config(cx).auto_translate);
-    let form = cx.new(|cx| Form {
-        url: cx.new(|cx| InputState::new(window, cx).placeholder("https://…/v1").default_value(p.base_url.clone())),
-        model: cx.new(|cx| InputState::new(window, cx).placeholder("模型名，如 deepseek-chat、qwen3:8b").default_value(p.model.clone())),
-        key: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("只存在本机，按当前 Windows 用户加密").default_value(p.api_key.clone())),
-        parallel: cx.new(|cx| InputState::new(window, cx).default_value(p.concurrency.to_string())),
-        auto,
-        base: p,
-        testing: false,
-        result: None,
+    let c = Shell::config(cx);
+    let (p, auto, side) = (c.provider.clone(), c.auto_translate, c.side_tabs);
+    let form = cx.new(|cx| {
+        let url = cx.new(|cx| InputState::new(window, cx).placeholder("https://…/v1").default_value(p.base_url.clone()));
+        // 手改地址时，上面选中的服务商跟着变。
+        cx.observe(&url, |_, _, cx| cx.notify()).detach();
+        Form {
+            pane: Pane::Model,
+            url,
+            model: cx.new(|cx| InputState::new(window, cx).placeholder("模型名，如 deepseek-chat、qwen3:8b").default_value(p.model.clone())),
+            key: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("本地模型可留空").default_value(p.api_key.clone())),
+            parallel: cx.new(|cx| InputState::new(window, cx).default_value(p.concurrency.to_string())),
+            auto,
+            side,
+            base: p,
+            testing: false,
+            result: None,
+            update: None,
+        }
     });
-    window.open_dialog(cx, move |d, _, _| d.title("设置").w(px(480.0)).child(form.clone()));
+    window.open_dialog(cx, move |d, _, _| d.title("设置").w(px(720.0)).child(form.clone()));
 }
 
 impl Form {
@@ -73,16 +107,70 @@ impl Form {
         .detach();
         cx.notify();
     }
-}
 
-impl Render for Form {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn check(&mut self, cx: &mut Context<Self>) {
+        self.update = Some(Update::Checking);
+        let answer = blocking("update", update::check);
+        cx.spawn(async move |this, cx| {
+            let done = answer.recv().await.unwrap_or_else(|_| Err("检查时出错".into()));
+            let _ = this.update(cx, |f: &mut Form, cx| {
+                f.update = Some(match done {
+                    Ok(None) => Update::Latest,
+                    Ok(Some(v)) => Update::Newer(v),
+                    Err(e) => Update::Failed(e),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (hover, on, muted) = (theme.accent, theme.secondary, theme.muted_foreground);
+        let item = |pane: Pane, icon: IconName, label: &'static str, cx: &mut Context<Self>| {
+            let here = self.pane == pane;
+            h_flex()
+                .id(label)
+                .h(px(34.0))
+                .px_2p5()
+                .gap_2()
+                .rounded_md()
+                .text_sm()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .when(here, |s| s.bg(on).font_medium())
+                .child(Icon::new(icon).small().when(!here, |i| i.text_color(muted)))
+                .child(label)
+                .on_click(cx.listener(move |f, _, _, cx| {
+                    f.pane = pane;
+                    cx.notify();
+                }))
+        };
+        v_flex()
+            .w(px(160.0))
+            .h_full()
+            .flex_shrink_0()
+            .pr_3()
+            .gap_1()
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .child(item(Pane::Model, IconName::Bot, "翻译模型", cx))
+            .child(item(Pane::Reading, IconName::BookOpen, "阅读与界面", cx))
+            .child(item(Pane::System, IconName::Globe, "系统与浏览器", cx))
+            .child(item(Pane::About, IconName::Info, "关于", cx))
+    }
+
+    fn model(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, danger, success) = (theme.muted_foreground, theme.danger, theme.success);
-        let field = |label: &'static str, input: Input| v_flex().gap_1().child(div().text_sm().child(label)).child(input);
-        let presets = h_flex().gap_1p5().children(PRESETS.map(|(name, url)| {
-            Button::new(name).small().outline().label(name).on_click(cx.listener(move |f, _, window, cx| f.url.update(cx, |s, cx| s.set_value(url, window, cx))))
+        let url = self.url.read(cx).value().trim().trim_end_matches('/').to_string();
+        let presets = h_flex().gap_1p5().children(PRESETS.map(|(name, to)| {
+            Button::new(name).small().outline().label(name).selected(url == to).on_click(cx.listener(move |f, _, window, cx| f.url.update(cx, |s, cx| s.set_value(to, window, cx))))
         }));
+        let field = |label: &'static str, input: AnyElement| // 标签和输入框的第一行对齐，下面可以再有说明。
+            h_flex().gap_3().items_start().child(h_flex().w(px(84.0)).h(px(32.0)).flex_shrink_0().text_sm().child(label)).child(v_flex().flex_1().min_w_0().min_h(px(32.0)).justify_center().child(input));
         let verdict = match (&self.testing, &self.result) {
             (true, _) => Some(("正在连接……".to_string(), muted)),
             (_, Some(Ok(t))) => Some((format!("连接正常，试译：{t}"), success)),
@@ -90,62 +178,209 @@ impl Render for Form {
             _ => None,
         };
         let ready = self.provider(cx).configured();
-        let default = crate::default_app::is_default();
         v_flex()
             .gap_3()
-            .child(presets)
-            .child(field("接口地址（OpenAI 兼容）", Input::new(&self.url)))
-            .child(field("模型", Input::new(&self.model)))
-            .child(field("API 密钥（本地模型可留空）", Input::new(&self.key).mask_toggle()))
-            .child(field("同时请求数", Input::new(&self.parallel)))
-            .children(verdict.map(|(t, c)| div().text_sm().text_color(c).child(t)))
-            .child(
+            .child(title("翻译模型", "支持所有 OpenAI 兼容接口，包括本机运行的模型。", cx))
+            .child(field("服务商", presets.into_any_element()))
+            .child(field("接口地址", Input::new(&self.url).into_any_element()))
+            .child(field("模型", Input::new(&self.model).into_any_element()))
+            .child(field(
+                "API 密钥",
+                v_flex()
+                    .gap_1()
+                    .child(Input::new(&self.key).mask_toggle())
+                    .child(div().text_xs().text_color(muted).child("只存在本机，按当前 Windows 用户加密"))
+                    .into_any_element(),
+            ))
+            .child(field(
+                "同时请求数",
                 h_flex()
                     .gap_2()
+                    .child(div().w(px(72.0)).child(Input::new(&self.parallel)))
+                    .child(div().text_xs().text_color(muted).child("越大翻得越快；提示限流时调小"))
+                    .into_any_element(),
+            ))
+            .child(field(
+                "",
+                v_flex()
+                    .gap_2()
+                    .items_start()
+                    .child(
+                        Button::new("test")
+                            .small()
+                            .outline()
+                            .label("测试连接")
+                            .loading(self.testing)
+                            .disabled(self.testing || !ready)
+                            .on_click(cx.listener(|f, _, _, cx| f.test(cx))),
+                    )
+                    .children(verdict.map(|(t, c)| div().text_xs().text_color(c).line_clamp(3).child(t)))
+                    .into_any_element(),
+            ))
+            .into_any_element()
+    }
+
+    fn reading(&self, cx: &mut Context<Self>) -> AnyElement {
+        let auto = Switch::new("auto").accessibility_label("打开时自动翻译英文 PDF").checked(self.auto).on_change(cx.listener(|f, on: &bool, _, cx| {
+            f.auto = *on;
+            cx.notify();
+        }));
+        v_flex()
+            .gap_3()
+            .child(title("阅读与界面", "", cx))
+            .child(row("打开时自动翻译英文 PDF", "关闭时只显示原文，点工具栏的「双栏对照」再翻译", auto, cx))
+            .child(v_flex().gap_2().pt_1().child(div().text_sm().child("标签位置")).child(h_flex().gap_3().child(self.layout(false, "顶部横栏", cx)).child(self.layout(
+                true,
+                "左侧边栏",
+                cx,
+            ))))
+            .into_any_element()
+    }
+
+    /// 标签位置的一个选项：画出窗口的样子，比文字好懂。
+    fn layout(&self, side: bool, label: &'static str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let on = self.side == side;
+        let (line, mark, tone, page) = (theme.border, theme.primary, theme.muted, theme.background);
+        let tab = |first: bool| div().rounded_sm().bg(if first { mark } else { line });
+        let picture = if side {
+            h_flex()
+                .size_full()
+                .child(v_flex().w(px(44.0)).h_full().p_1p5().gap_1().border_r_1().border_color(line).children([true, false, false].map(|f| tab(f).w_full().h(px(6.0)))))
+                .child(div().flex_1().h_full().bg(page))
+        } else {
+            v_flex()
+                .size_full()
+                .child(h_flex().w_full().h(px(16.0)).px_1p5().gap_1().border_b_1().border_color(line).children([true, false, false].map(|f| tab(f).w(px(28.0)).h(px(6.0)))))
+                .child(div().flex_1().w_full().bg(page))
+        };
+        v_flex()
+            .id(label)
+            .gap_1p5()
+            .items_center()
+            .cursor_pointer()
+            .child(div().w(px(168.0)).h(px(96.0)).rounded_md().overflow_hidden().border_2().border_color(if on { mark } else { line }).bg(tone).child(picture))
+            .child(div().text_sm().when(on, |s| s.font_medium()).child(label))
+            .on_click(cx.listener(move |f, _, _, cx| {
+                f.side = side;
+                cx.notify();
+            }))
+    }
+
+    fn system(&self, cx: &mut Context<Self>) -> AnyElement {
+        let default = crate::default_app::is_default();
+        let open_with = Button::new("default").small().outline().label(if default { "已是默认" } else { "设为默认" }).disabled(default).on_click(|_, window, cx| {
+            let note = match crate::default_app::register() {
+                Ok(()) => {
+                    cx.open_url(&crate::default_app::settings_page());
+                    Notification::info(format!("请在打开的系统设置里，把 .pdf 的默认应用改成 {}。", brand::NAME))
+                }
+                Err(e) => Notification::error(e),
+            };
+            window.push_notification(note, cx);
+        });
+        let link = Button::new("link").small().outline().label("允许浏览器唤起").on_click(|_, window, cx| {
+            let note = match crate::link::register() {
+                Ok(()) => Notification::success("已登记。再到浏览器里加载 extension 目录里的扩展即可。"),
+                Err(e) => Notification::error(e),
+            };
+            window.push_notification(note, cx);
+        });
+        v_flex()
+            .gap_3()
+            .child(title("系统与浏览器", "这里的操作立即生效，不用点保存。", cx))
+            .child(row("默认 PDF 阅读器", "设好之后，双击 PDF 就用它打开", open_with, cx))
+            .child(row("从浏览器打开", "配合浏览器扩展，在论文网页上一键打开 PDF", link, cx))
+            .into_any_element()
+    }
+
+    fn about(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, success, danger) = (theme.muted_foreground, theme.success, theme.danger);
+        // 名字本身就是链接：产品名去项目页，作者名去 GitHub 主页。
+        let link =
+            |id: &'static str, text: String, url: &'static str| div().id(id).cursor_pointer().hover(|s| s.underline()).child(text).on_click(move |_, _, cx| cx.open_url(url));
+        let head = h_flex().gap_3().pt_4().pb_3().child(Icon::default().data(include_bytes!("../icons/logo.svg")).size(px(52.0))).child(
+            v_flex()
+                .gap_0p5()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_baseline()
+                        .child(link("home", brand::NAME.into(), update::HOME).text_lg().font_semibold())
+                        .child(link("author", format!("@{}", update::AUTHOR), update::AUTHOR_PAGE).text_sm().text_color(muted)),
+                )
+                .child(div().text_xs().text_color(muted).child("双栏对照阅读英文论文，译文保留原版式")),
+        );
+        let checking = matches!(self.update, Some(Update::Checking));
+        let (note, color) = match &self.update {
+            None => (String::new(), muted),
+            Some(Update::Checking) => ("正在检查……".into(), muted),
+            Some(Update::Latest) => ("已经是最新版本".into(), success),
+            Some(Update::Newer(v)) => (format!("有新版本 v{v}，下载安装程序后直接覆盖安装即可"), success),
+            Some(Update::Failed(e)) => (e.clone(), danger),
+        };
+        let action = match &self.update {
+            Some(Update::Newer(v)) => {
+                let url = update::page(v);
+                Button::new("download").small().primary().icon(IconName::ExternalLink).label("去下载").on_click(move |_, _, cx| cx.open_url(&url))
+            }
+            _ => Button::new("check").small().outline().label("检查更新").loading(checking).disabled(checking).on_click(cx.listener(|f, _, _, cx| f.check(cx))),
+        };
+        v_flex()
+            .gap_3()
+            .child(head)
+            .child(
+                line(cx)
                     .child(
                         v_flex()
                             .flex_1()
-                            .child(div().text_sm().child("打开时自动翻译英文 PDF"))
-                            .child(div().text_xs().text_color(muted).child("关闭时只显示原文，点工具栏的「双栏对照」再翻译")),
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().text_sm().child(format!("当前版本 v{}", update::CURRENT)))
+                            .children((!note.is_empty()).then(|| div().text_xs().text_color(color).line_clamp(3).child(note))),
                     )
-                    .child(Switch::new("auto").accessibility_label("打开时自动翻译英文 PDF").checked(self.auto).on_change(cx.listener(|f, on: &bool, _, cx| {
-                        f.auto = *on;
-                        cx.notify();
-                    }))),
+                    .child(action),
             )
-            .child(h_flex().gap_2().child(div().flex_1().text_sm().text_color(muted).child(format!("双击 PDF 就用 {} 打开", brand::NAME))).child(
-                Button::new("default").small().outline().label(if default { "已是默认" } else { "设为默认" }).disabled(default).on_click(|_, window, cx| {
-                    let note = match crate::default_app::register() {
-                        Ok(()) => {
-                            cx.open_url(&crate::default_app::settings_page());
-                            Notification::info(format!("请在打开的系统设置里，把 .pdf 的默认应用改成 {}。", brand::NAME))
-                        }
-                        Err(e) => Notification::error(e),
-                    };
-                    window.push_notification(note, cx);
-                }),
+            .into_any_element()
+    }
+}
+
+fn title(text: &'static str, hint: &'static str, cx: &App) -> Div {
+    v_flex().gap_0p5().pb_1().child(div().font_semibold().child(text)).children((!hint.is_empty()).then(|| div().text_xs().text_color(cx.theme().muted_foreground).child(hint)))
+}
+
+/// 带下划线的一行。
+fn line(cx: &App) -> Div {
+    h_flex().gap_4().pb_3().border_b_1().border_color(cx.theme().border)
+}
+
+/// 左边说明、右边控件的一行。
+fn row(label: &'static str, hint: &'static str, control: impl IntoElement, cx: &App) -> Div {
+    line(cx)
+        .child(v_flex().flex_1().min_w_0().gap_0p5().child(div().text_sm().child(label)).child(div().text_xs().text_color(cx.theme().muted_foreground).child(hint)))
+        .child(control)
+}
+
+impl Render for Form {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 窗口矮时内容区跟着变矮、自己滚动，底下的按钮始终看得见。
+        let height = px(HEIGHT).min(window.viewport_size().height - px(CHROME)).max(px(160.0));
+        let pane = match self.pane {
+            Pane::Model => self.model(cx),
+            Pane::Reading => self.reading(cx),
+            Pane::System => self.system(cx),
+            Pane::About => self.about(cx),
+        };
+        v_flex()
+            .gap_4()
+            .child(h_flex().h(height).items_start().child(self.nav(cx)).child(div().id("pane").flex_1().min_w_0().h_full().pl_5().pr_1().overflow_y_scroll().child(pane)))
+            .child(h_flex().gap_2().justify_end().child(Button::new("cancel").ghost().label("取消").on_click(|_, window, cx| window.close_dialog(cx))).child(
+                Button::new("save").primary().label("保存").on_click(cx.listener(|f, _, window, cx| {
+                    let (p, auto, side) = (f.provider(cx), f.auto, f.side);
+                    window.close_dialog(cx);
+                    Shell::save(p, auto, side, cx);
+                })),
             ))
-            .child(h_flex().gap_2().child(div().flex_1().text_sm().text_color(muted).child("配合浏览器扩展，从网页一键打开 PDF")).child(
-                Button::new("link").small().outline().label("允许浏览器唤起").on_click(|_, window, cx| {
-                    let note = match crate::link::register() {
-                        Ok(()) => Notification::success("已登记。再到浏览器里加载 extension 目录里的扩展即可。"),
-                        Err(e) => Notification::error(e),
-                    };
-                    window.push_notification(note, cx);
-                }),
-            ))
-            .child(
-                h_flex()
-                    .pt_2()
-                    .gap_2()
-                    .child(Button::new("test").outline().label("测试连接").disabled(self.testing || !ready).on_click(cx.listener(|f, _, _, cx| f.test(cx))))
-                    .child(div().flex_1())
-                    .child(Button::new("cancel").ghost().label("取消").on_click(|_, window, cx| window.close_dialog(cx)))
-                    .child(Button::new("save").primary().label("保存").on_click(cx.listener(|f, _, window, cx| {
-                        let (p, auto) = (f.provider(cx), f.auto);
-                        window.close_dialog(cx);
-                        Shell::save(p, auto, cx);
-                    }))),
-            )
     }
 }

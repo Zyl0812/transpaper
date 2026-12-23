@@ -13,9 +13,10 @@ use gpui_kit::{
 };
 pub use notes::Editing;
 use notes::NoteMark;
-pub use notes::{Book, change, tint};
+pub use notes::{Book, Shelf, change, tint};
 use reader_core::{CancelToken, Document, Granularity, LinkTarget, OutlineItem, Rect, SearchHit, SearchOptions, Selection, TextPos};
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -40,6 +41,9 @@ const FOUND_HERE: u32 = 0x3b82f699;
 const LOOKUP_HAN: usize = 16;
 const LOOKUP_WORDS: usize = 6;
 
+/// 一页在眼前停这么久才算读过，翻过去不算。
+const READ: Duration = Duration::from_secs(2);
+
 /// 连续缩放停下这么久之后，才按新缩放重画图块。
 const SETTLE: Duration = Duration::from_millis(120);
 
@@ -59,6 +63,14 @@ impl Side {
 pub enum Columns {
     Both,
     Only(Side),
+}
+
+/// 打开后要去的地方。
+enum Goal {
+    /// 页首。
+    Page,
+    /// 上次读到的位置：视口上沿在这页的几分之几。
+    Place(f32),
 }
 
 pub enum State {
@@ -122,7 +134,10 @@ struct Glide {
 
 pub struct DocView {
     pub path: PathBuf,
+    /// 文件名，导出时用。
     pub title: SharedString,
+    /// 标签上显示的文献名；认不出来就是文件名。
+    pub name: SharedString,
     pub state: State,
     pub cam: Camera,
     pub columns: Columns,
@@ -138,7 +153,11 @@ pub struct DocView {
     /// 正在看的那条批注。
     pub editing: Option<Editing>,
     /// 打开后要翻到的页；栏的大小还没定时先记着。
-    pending: Option<usize>,
+    pending: Option<(usize, Goal)>,
+    /// 读过的页。
+    seen: BTreeSet<usize>,
+    /// 现在眼前的页，和区分前后两次停留的编号。
+    facing: (Vec<usize>, u64),
     tiles: Tiles,
     /// 两栏在窗口里的左上角。
     origin: [Point<Pixels>; 2],
@@ -188,9 +207,11 @@ impl DocView {
         })
         .detach();
         let notify = wake.clone();
+        let title: SharedString = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into();
         DocView {
             path: path.to_path_buf(),
-            title: path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into(),
+            name: title.clone(),
+            title,
             state: State::Opening,
             cam: Camera::default(),
             columns: Columns::Only(Side::Left),
@@ -202,6 +223,8 @@ impl DocView {
             noted: Default::default(),
             editing: None,
             pending: None,
+            seen: BTreeSet::new(),
+            facing: Default::default(),
             tiles: Tiles::new(move || {
                 let _ = notify.try_send(());
             }),
@@ -249,6 +272,7 @@ impl DocView {
         self.outline.clear();
         flatten(&s.left().outline(), 0, &mut self.outline);
         self.state = State::Ready(Arc::new(s));
+        self.shelve(cx);
         self.load_notes(cx);
         self.want();
     }
@@ -278,7 +302,9 @@ impl DocView {
     /// 右栏没显示就不翻译。
     pub fn want(&self) {
         let Some(s) = self.session() else { return };
-        let (here, count) = (self.cam.current(), self.cam.len());
+        // 还没布局时，先要马上会翻到的那页，不白译第一页。
+        let here = self.pending.as_ref().map_or_else(|| self.cam.current(), |p| p.0);
+        let count = self.cam.len();
         let mut pages = vec![here];
         for p in self.cam.visible().chain([here + 1]).chain(here.checked_sub(1)) {
             if p < count && !pages.contains(&p) {
@@ -286,6 +312,12 @@ impl DocView {
             }
         }
         s.want(pages, self.shows(Side::Right));
+    }
+
+    /// 要的页里还有没译完的。
+    pub fn translating(&self) -> bool {
+        let busy = |s: &Arc<Session>| (0..self.cam.len()).any(|p| matches!(s.status(p), Some(Status::Waiting | Status::Recognizing | Status::Working(..))));
+        self.shows(Side::Right) && self.session().is_some_and(busy)
     }
 
     pub fn status(&self) -> Option<Status> {
@@ -334,12 +366,41 @@ impl DocView {
 
     pub fn go_to(&mut self, page: usize, top: Option<f32>, cx: &mut Context<Self>) {
         if self.cam.viewport[1] == 0.0 {
-            self.pending = Some(page);
+            self.pending = Some((page, Goal::Page));
             return;
         }
         self.glide = None;
         self.cam.go_to(page, top);
         self.moved(cx);
+    }
+
+    /// 眼前的页停够了时间就算读过。
+    fn linger(&mut self, cx: &mut Context<Self>) {
+        let now = self.cam.facing();
+        if now == self.facing.0 {
+            return;
+        }
+        self.facing = (now, self.facing.1 + 1);
+        let round = self.facing.1;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(READ).await;
+            let _ = this.update(cx, |v, cx| {
+                let before = v.seen.len();
+                if v.facing.1 == round {
+                    v.seen.extend(v.facing.0.iter().copied());
+                }
+                if v.seen.len() > before {
+                    v.keep_place(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 切走、关闭：没停够的不算读过，记下位置。
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        self.facing = (Vec::new(), self.facing.1 + 1);
+        self.keep_place(cx);
     }
 
     fn scroll_by(&mut self, d: [f32; 2], cx: &mut Context<Self>) {
@@ -752,8 +813,10 @@ impl DocView {
         let lead = if self.shows(Side::Left) { Side::Left } else { Side::Right };
         if side == lead {
             if self.cam.resize([at.size.width.into(), at.size.height.into()], window.scale_factor()) {
-                if let Some(page) = self.pending.take() {
-                    self.cam.go_to(page, None);
+                match self.pending.take() {
+                    Some((page, Goal::Page)) => self.cam.go_to(page, None),
+                    Some((page, Goal::Place(offset))) => self.cam.return_to(page, offset),
+                    None => {}
                 }
                 self.want();
             }
@@ -778,6 +841,7 @@ impl DocView {
                 self.want();
                 cx.defer_in(window, |_, _, cx| cx.notify());
             }
+            self.linger(cx);
             let mut b = self.bar.0.borrow_mut();
             (b.at, b.height) = (self.cam.scroll[1], self.cam.height());
         }
@@ -866,6 +930,7 @@ impl DocView {
 
     /// 关闭标签页前释放显存。
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave(cx);
         self.close_note(window, cx);
         self.tiles.clear(window);
     }

@@ -170,6 +170,31 @@ impl Camera {
         self.restore(anchor, at);
     }
 
+    /// 视口上沿在哪一页的几分之几；和缩放、栏宽无关，存下来下次还能回到这里。
+    pub fn place(&self) -> (usize, f32) {
+        let (i, _, y) = self.anchor([0.0, 0.0]);
+        (i, self.sizes.get(i).map_or(0.0, |s| y / s.h))
+    }
+
+    pub fn return_to(&mut self, page: usize, offset: f32) {
+        if page < self.len() {
+            let r = self.page_rect(page);
+            self.scroll[1] = r.y0 + offset * (r.y1 - r.y0);
+            self.clamp();
+        }
+    }
+
+    /// 看得见一大块的页：露出一半以上，或占了视口的四成。
+    pub fn facing(&self) -> Vec<usize> {
+        let (y0, y1) = (self.scroll[1], self.scroll[1] + self.viewport[1]);
+        let large = |i: &usize| {
+            let r = self.page_rect(*i);
+            let shown = r.y1.min(y1) - r.y0.max(y0);
+            shown > 0.5 * (r.y1 - r.y0) || shown > 0.4 * self.viewport[1]
+        };
+        self.visible().filter(large).collect()
+    }
+
     pub fn go_to(&mut self, page: usize, top: Option<f32>) {
         if page < self.len() {
             // 目标上方留一点空，标题不会贴着边。

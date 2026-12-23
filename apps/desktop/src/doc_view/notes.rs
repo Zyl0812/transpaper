@@ -2,7 +2,7 @@
 //!
 //! 数据在全局的 `Book` 里：别的标签页改了、agent 在另一个进程里改了，都由它通知到每份文档。
 
-use super::{Answer, DocView, Mark, Side};
+use super::{Answer, DocView, Goal, Mark, Side, blocking};
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::notification::Notification;
@@ -14,10 +14,25 @@ use transpaper_library::export::place;
 use transpaper_library::log::Record;
 use transpaper_library::notebook::{Annotation, Color, Example, Notebook, Source, Word, key};
 use transpaper_library::now;
+use transpaper_library::papers::Papers;
 
 pub struct Book(pub Notebook);
 
 impl Global for Book {}
+
+/// 打开过的论文。
+pub struct Shelf(pub Papers);
+
+impl Global for Shelf {}
+
+impl Shelf {
+    /// 列表写不进磁盘不影响阅读，只记日志。
+    pub fn change(cx: &mut App, f: impl FnOnce(&mut Papers) -> std::io::Result<()>) {
+        if let Err(e) = cx.update_global(|s: &mut Shelf, _| f(&mut s.0)) {
+            tracing::warn!("保存论文列表失败：{e}");
+        }
+    }
+}
 
 /// 改批注或生词本；写不进磁盘时告诉用户。
 pub fn change(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut Notebook) -> std::io::Result<()>) -> bool {
@@ -54,6 +69,46 @@ pub(super) struct NoteMark {
 }
 
 impl DocView {
+    /// 记到首页的列表里；第一次打开的再认一下文献名。
+    pub(super) fn shelve(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.session().cloned() else { return };
+        let (hash, path, pages) = (s.hash().to_string(), self.path.clone(), s.left().page_count());
+        Shelf::change(cx, |b| b.opened(&hash, &path, pages));
+        if let Some(p) = cx.global::<Shelf>().0.get(&hash).cloned() {
+            self.seen = p.seen();
+            // 命令行、生词本指定了页码的，以那个为准。
+            if self.pending.is_none()
+                && let Some(page) = p.page.checked_sub(1)
+            {
+                self.pending = Some((page, Goal::Place(p.offset)));
+            }
+            if !p.title.is_empty() {
+                self.name = p.title.into();
+                return;
+            }
+        }
+        let title = blocking("title", move || s.title());
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(title)) = title.recv().await else { return };
+            let _ = this.update(cx, |v, cx| {
+                Shelf::change(cx, |b| b.named(&hash, &title));
+                v.name = title.into();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 记下读到哪了。还没显示过的不记，免得盖掉上次的位置。
+    pub(super) fn keep_place(&self, cx: &mut App) {
+        if let Some(s) = self.session()
+            && self.pending.is_none()
+            && self.cam.viewport[1] > 0.0
+        {
+            Shelf::change(cx, |b| b.reading(s.hash(), self.cam.place(), &self.seen));
+        }
+    }
+
     pub fn source(&self) -> Option<Source> {
         Some(Source::new(&self.path, self.session()?.hash()))
     }

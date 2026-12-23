@@ -24,7 +24,7 @@ TransPaper 得以快速实现并保持轻量、原生体验，离不开以下优
 
 - **[Darkline](https://github.com/anomalyco/darkline)**：基于 Darkline 的 PDF 解析、渲染、版面分析、OCR 与 MCP 基础设施构建，为 TransPaper 提供了稳定高效的底层能力。
 - **[GPUI Kit](https://github.com/longbridge/gpui-kit)**：提供了高性能、原生流畅的桌面 UI 框架与组件体系，让 Windows 端双栏 PDF 阅读与交互得以优雅实现。
-- **[Lucide](https://lucide.dev/)**：`apps/desktop/icons` 中的 `highlighter.svg` 与 `book-marked.svg` 图标源自 Lucide（ISC 许可）。
+- **[Lucide](https://lucide.dev/)**：`apps/desktop/icons` 中的 `highlighter.svg`、`book-marked.svg` 与 `house.svg` 图标源自 Lucide（ISC 许可）。
 
 ---
 
@@ -36,6 +36,7 @@ TransPaper 得以快速实现并保持轻量、原生体验，离不开以下优
 - **高亮批注与生词本**：两栏同步标记高亮与批注；查词卡片一键「加入生词本」，自动收下例句、译文与出处；支持导出为 CSV（Excel）、Anki 文本、Markdown 与 JSON。
 - **命令行与 MCP 服务端**：`transpaper-cli` 既是命令行工具也是 MCP 服务端，与桌面窗口实时共享数据，方便 Claude Code 等 Agent 协助整理生词、批注与检索论文。
 - **默认就是轻巧的阅读器**：打开 PDF 先单栏显示原文，不请求模型，划词查词、高亮批注照常可用；切到「双栏对照」才翻译看到的页，也可以在设置里打开**打开时自动翻译英文 PDF**（检测到是英文才翻译）。
+- **论文首页**：点标签栏的 `+` 回到首页，打开过的论文按文献名列出，并显示未翻译、已翻译百分之几还是已完成；可以搜索和按状态筛选。再次打开时回到上次读到的位置，首页显示已阅读百分比。标签可以横排在顶部，也可以在设置里改放左侧边栏（可收起）。
 - **随用随开的系统集成**：支持设为 Windows 默认 `.pdf` 阅读器（双击即开），并附带 Chrome 扩展，可从 arXiv 等页面一键唤起阅读。
 - **扫描件离线 OCR**：对无文字层的页面先离线识别再翻译。
 - **原生轻量与极速启动**：纯 Rust 原生单进程架构，冷启动约 0.3 秒；同机实测打开同一篇 15 页英文论文，运行内存仅约 210 MB。

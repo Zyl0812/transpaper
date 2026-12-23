@@ -1,21 +1,24 @@
-//! 窗口外壳：标签栏、工具栏、目录与搜索抽屉、开始页。
+//! 窗口外壳：标签、工具栏、目录与搜索抽屉、首页。
 
+mod home;
+mod mark;
 mod panels;
+mod side;
 
-use crate::doc_view::{Book, Columns, DocView, Side, State};
+use crate::doc_view::{Book, Columns, DocView, Shelf, Side, State};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme, Icon, IconName, Selectable, Sizable, StyledExt, TitleBar, WindowExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, IconName, Selectable, Sizable, TitleBar, WindowExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Entity, ExternalPaths, Global, PathPromptOptions, SharedString, WeakEntity, Window, actions, div, px};
-use std::path::PathBuf;
+use gpui_kit::{App, Context, Entity, ExternalPaths, Global, MouseButton, PathPromptOptions, SharedString, WeakEntity, Window, actions, div, px};
+use std::path::{Path, PathBuf};
 use transpaper_engine::provider::{Failure, Provider};
 use transpaper_engine::session::Status;
-use transpaper_library::brand;
 use transpaper_library::config::Config;
 use transpaper_library::notebook::Notebook;
+use transpaper_library::papers::Papers;
 
 actions!(reader, [Open, CloseTab, Search, Settings, ZoomIn, ZoomOut, FitWidth, Copy, NextHit, PrevHit]);
 
@@ -30,6 +33,10 @@ enum Drawer {
 pub struct Shell {
     docs: Vec<Entity<DocView>>,
     active: usize,
+    /// 开着文档时回到了首页。
+    away: bool,
+    home: home::Home,
+    peek: side::Peek,
     drawer: Option<Drawer>,
     find: Entity<InputState>,
     focus: gpui_kit::FocusHandle,
@@ -58,7 +65,18 @@ impl Shell {
         .detach();
         cx.set_global(Book(Notebook::open()));
         cx.set_global(Shared { config: Config::load(), shell: cx.weak_entity() });
-        Shell { docs: Vec::new(), active: 0, drawer: None, find, focus: cx.focus_handle() }
+        cx.set_global(Shelf(Papers::open()));
+        let home = home::Home::new(window, cx);
+        let mut s = Shell { docs: Vec::new(), active: 0, away: false, home, peek: Default::default(), drawer: None, find, focus: cx.focus_handle() };
+        // 关窗口时文档不会逐个关闭，在这里记下各自读到哪了。
+        let shell = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = shell.update(cx, |s, cx| s.docs.iter().for_each(|d| d.update(cx, |d, cx| d.leave(cx))));
+            true
+        });
+        s.import(cx);
+        s.survey(cx);
+        s
     }
 
     pub fn config(cx: &App) -> &Config {
@@ -66,13 +84,34 @@ impl Shell {
     }
 
     /// 保存设置，所有打开的文档换用新模型；自动翻译从下一份打开的文档起生效。
-    pub fn save(p: Provider, auto_translate: bool, cx: &mut App) {
+    pub fn save(p: Provider, auto_translate: bool, side_tabs: bool, cx: &mut App) {
         let g = cx.global_mut::<Shared>();
         g.config.provider = p;
         g.config.auto_translate = auto_translate;
+        g.config.side_tabs = side_tabs;
         g.config.save();
         let shell = g.shell.clone();
-        let _ = shell.update(cx, |s, cx| s.docs.clone().iter().for_each(|d| Self::refresh(d, cx)));
+        let _ = shell.update(cx, |s, cx| {
+            s.docs.clone().iter().for_each(|d| Self::refresh(d, cx));
+            // 换了模型，进度要重新算。
+            s.survey(cx);
+            cx.notify();
+        });
+    }
+
+    fn flip_fold(cx: &mut App) {
+        let config = &mut cx.global_mut::<Shared>().config;
+        config.side_folded = !config.side_folded;
+        config.save();
+    }
+
+    /// 离开正在看的文档之前，记下读到哪了。
+    fn park(&self, cx: &mut Context<Self>) {
+        self.with(cx, |d, cx| d.leave(cx));
+    }
+
+    fn forget(path: &Path, cx: &mut App) {
+        cx.global_mut::<Shared>().config.forget(path);
     }
 
     /// 命令行或 agent 改了批注、生词本。
@@ -98,8 +137,9 @@ impl Shell {
         });
     }
 
+    /// 正在看的文档；在首页时没有。
     pub fn doc(&self) -> Option<Entity<DocView>> {
-        self.docs.get(self.active).cloned()
+        self.docs.get(self.active).filter(|_| !self.away).cloned()
     }
 
     pub fn open(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -133,8 +173,9 @@ impl Shell {
     }
 
     fn activate(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.park(cx);
         if let Some(d) = self.docs.get(i) {
-            self.active = i;
+            (self.active, self.away) = (i, false);
             window.focus(&gpui_kit::Focusable::focus_handle(d.read(cx), cx), cx);
             d.read(cx).want();
             cx.notify();
@@ -149,7 +190,24 @@ impl Shell {
         if self.active > i || self.active >= self.docs.len() {
             self.active = self.active.saturating_sub(1);
         }
+        if self.docs.is_empty() {
+            self.away = false;
+            window.focus(&self.focus, cx);
+        }
+        if self.at_home() {
+            self.survey(cx);
+        }
         cx.notify();
+    }
+
+    fn reorder(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from < self.docs.len() {
+            let d = self.docs.remove(from);
+            let to = to.min(self.docs.len());
+            self.docs.insert(to, d);
+            self.active = to;
+            cx.notify();
+        }
     }
 
     fn pick_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -183,28 +241,27 @@ impl Shell {
                 cx.stop_propagation();
                 s.close(i, window, cx);
             }));
-            Tab::new().label(d.read(cx).title.clone()).suffix(div().pr_1().child(close))
+            Tab::new().label(d.read(cx).name.clone()).suffix(div().pr_1().child(close))
         });
         TabBar::new("tabs")
-            .selected_index(self.active)
+            .when(!self.at_home(), |t| t.selected_index(self.active))
             .max_width(px(220.0))
             .children(tabs.collect::<Vec<_>>())
             .suffix(
                 h_flex().px_1().child(
-                    Button::new("open").ghost().small().icon(IconName::Plus).tooltip("打开 PDF（Ctrl+O）").on_click(cx.listener(|s, _, window, cx| s.pick_files(window, cx))),
+                    Button::new("open")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Plus)
+                        .tooltip("首页：打开论文")
+                        .selected(self.at_home())
+                        .on_click(cx.listener(|s, _, window, cx| s.go_home(window, cx))),
                 ),
             )
             .on_click(cx.listener(|s, i: &usize, window, cx| s.activate(*i, window, cx)))
             .on_reorder({
                 let this = cx.entity();
-                move |from, to, _, cx| {
-                    this.update(cx, |s, cx| {
-                        let d = s.docs.remove(from);
-                        s.docs.insert(to.min(s.docs.len()), d);
-                        s.active = to;
-                        cx.notify();
-                    })
-                }
+                move |from, to, _, cx| this.update(cx, |s, cx| s.reorder(from, to, cx))
             })
     }
 
@@ -360,52 +417,23 @@ impl Shell {
             .into_any_element()
     }
 
-    fn start(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, hover) = (theme.muted_foreground, theme.accent);
-        let config = Self::config(cx);
-        let configured = config.provider.configured();
-        let recent: Vec<_> = config
-            .recent
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let name = p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let folder = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-                let path = p.clone();
-                h_flex()
-                    .id(("recent", i))
-                    .w_full()
-                    .px_3()
-                    .py_1p5()
-                    .gap_3()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(hover))
-                    .child(Icon::new(IconName::FileText).text_color(muted).small())
-                    .child(div().text_sm().truncate().max_w(px(280.0)).child(name))
-                    .child(div().flex_1().min_w_0().text_xs().text_color(muted).truncate().child(folder))
-                    .on_click(cx.listener(move |s, _, window, cx| s.open(path.clone(), window, cx)))
-            })
-            .collect();
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_5()
-            .child(Icon::default().data(include_bytes!("../icons/logo.svg")).size(px(112.0)))
-            .child(div().text_color(muted).child("打开 PDF 即读；切到「双栏对照」，右栏显示保留版式的中文译文"))
-            .child(
-                h_flex().gap_2().child(Button::new("start-open").primary().label("打开 PDF").on_click(cx.listener(|s, _, window, cx| s.pick_files(window, cx)))).child(
-                    Button::new("start-setup").outline().label(if configured { "设置" } else { "配置翻译模型" }).on_click(|_, window, cx| crate::settings::open(window, cx)),
-                ),
-            )
-            .children((!recent.is_empty()).then(|| {
-                v_flex()
-                    .w(px(560.0))
-                    .child(div().px_3().pb_1().text_xs().font_semibold().text_color(muted).child("最近打开"))
-                    .child(v_flex().id("recents").max_h(px(320.0)).overflow_y_scroll().children(recent))
-            }))
+    /// 标题栏里的内容：横排的标签，或者标签在侧栏时正在看的论文名；首页自己有大标题，这里空着。
+    fn title(&self, side: bool, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        if self.docs.is_empty() {
+            return div().into_any_element();
+        }
+        // 标签和按钮在标题栏的拖动区里：按下若不拦住，系统会当成拖窗口，收不到松开，点击就没反应。
+        let still = |e: gpui_kit::AnyElement| div().min_w_0().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(e);
+        // 外层宽度从 0 撑开：标签再多也只在里面滚动，不会把窗口按钮挤出去；右边留一截空白用来拖窗口。
+        let bar = h_flex().flex_1().w_0().pr(px(40.0));
+        if !side {
+            return bar.child(still(self.tabs(cx).into_any_element())).into_any_element();
+        }
+        let folded = Self::config(cx).side_folded;
+        let (icon, tip) = if folded { (IconName::PanelLeftOpen, "展开侧边栏") } else { (IconName::PanelLeftClose, "收起侧边栏") };
+        let fold = Button::new("fold").ghost().small().icon(icon).tooltip(tip).on_click(cx.listener(|s, _, _, cx| s.fold(cx)));
+        let name = self.doc().map(|d| div().min_w_0().text_sm().text_color(cx.theme().muted_foreground).truncate().child(d.read(cx).name.clone()));
+        bar.gap_2().child(still(fold.into_any_element())).children(name).into_any_element()
     }
 }
 
@@ -416,12 +444,11 @@ fn is_pdf(p: &std::path::Path) -> bool {
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let doc = self.doc();
-        let title = match &doc {
-            Some(_) => self.tabs(cx).into_any_element(),
-            None => div().text_sm().child(brand::NAME).into_any_element(),
-        };
+        let side = Self::config(cx).side_tabs && !self.docs.is_empty();
+        let folded = Self::config(cx).side_folded;
+        let title = self.title(side, cx);
         let main = match &doc {
-            None => self.start(cx).into_any_element(),
+            None => self.start(cx),
             Some(d) => {
                 let ready = matches!(d.read(cx).state, State::Ready(_));
                 let drawer = self.drawer.filter(|_| ready).map(|x| {
@@ -449,8 +476,15 @@ impl Render for Shell {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(|s, _: &Open, window, cx| s.pick_files(window, cx)))
-            .on_action(cx.listener(|s, _: &CloseTab, window, cx| s.close(s.active, window, cx)))
+            .on_action(cx.listener(|s, _: &CloseTab, window, cx| {
+                if !s.at_home() {
+                    s.close(s.active, window, cx)
+                }
+            }))
             .on_action(cx.listener(|s, _: &Search, window, cx| {
+                if s.at_home() {
+                    return s.search_home(window, cx);
+                }
                 s.drawer = None;
                 s.toggle(Drawer::Find, window, cx);
             }))
@@ -467,6 +501,17 @@ impl Render for Shell {
                 }
             }))
             .child(TitleBar::new().child(title))
-            .child(div().flex_1().min_h_0().w_full().child(main))
+            .child(
+                h_flex()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .items_start()
+                    .when(side, |s| s.pl(px(Self::side_width(folded))))
+                    .child(div().flex_1().h_full().min_w_0().child(main))
+                    // 画在正文后面：收起后浮出来时要盖住正文。
+                    .children(side.then(|| self.side(folded, cx))),
+            )
     }
 }
