@@ -93,9 +93,9 @@ fn main() {
                     }
                 })
                 .detach();
-                let mut s = Shell::new(window, cx);
-                open(&mut s, &args, window, cx);
-                s
+                // 这时窗口的通知层还没建好，弹通知会崩溃；等窗口建完再打开。
+                cx.defer_in(window, move |s, window, cx| open(s, &args, window, cx));
+                Shell::new(window, cx)
             })
         })
         .detach();
