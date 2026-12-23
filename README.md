@@ -54,7 +54,7 @@ TransPaper 得以快速实现并保持轻量、原生体验，离不开以下优
 
 ### 1. 下载与配置
 
-1. 前往 [Releases](https://github.com/Zyl0812/transpaper/releases/latest) 下载并运行安装程序（`*-setup.exe`，无需管理员权限）；也提供免安装便携版（`.zip`）。
+1. 前往 [Releases](https://github.com/Zyl0812/transpaper/releases/latest) 下载并运行安装程序（`*-setup.exe`，无需管理员权限）。
 2. 启动后在**设置**中填写 OpenAI 兼容翻译接口。
 3. （可选）在**设置**中打开**打开时自动翻译英文 PDF**。默认关闭：打开后只显示原文，点工具栏的「双栏对照」再翻译。
 4. （可选）在**设置**中点击**设为默认**，在系统设置里将 `.pdf` 默认应用选为 TransPaper，之后即可双击直接打开。
@@ -64,10 +64,10 @@ TransPaper 得以快速实现并保持轻量、原生体验，离不开以下优
 > [!IMPORTANT]
 > 安装程序**不会**自动把扩展装进浏览器，需要按下面的步骤手动加载一次。扩展还没有上架 Chrome 应用商店。
 
-1. 登记 `transpaper://` 协议：安装时保持勾选「注册 transpaper:// 协议」即可；便携版或当时没勾选的，在 TransPaper 设置中点击**允许浏览器唤起**（仅写入当前用户注册表）。
+1. 登记 `transpaper://` 协议：安装时保持勾选「注册 transpaper:// 协议」即可；当时没勾选的，在 TransPaper 设置中点击**允许浏览器唤起**（仅写入当前用户注册表）。
 2. 打开 Chrome 扩展程序页（`chrome://extensions`），开启右上角**开发者模式**，点击**加载已解压的扩展程序**并选择 `extension` 目录：
    - 安装版默认在 `%LOCALAPPDATA%\Programs\TransPaper\extension`。AppData 是隐藏文件夹，把这串路径粘贴到选择窗口的地址栏即可；安装时改过位置的，在所选目录下找。
-   - 便携版在解压目录下。加载后不要移动或删除这个文件夹，否则扩展会失效。
+   - 加载后不要移动或删除这个文件夹，否则扩展会失效。
 3. 在 arXiv 等论文页面点击扩展图标，或右键 PDF 链接选择**用 TransPaper 打开**。
 
 > 需要登录鉴权才能下载的 PDF 暂不支持直接唤起，请先下载到本地再打开。
