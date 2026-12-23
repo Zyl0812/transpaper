@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 pub use notes::Editing;
 use notes::NoteMark;
-pub use notes::{Book, Shelf, change, tint};
+pub use notes::{Book, Refs, Shelf, change, tint};
 use reader_core::{CancelToken, Document, Granularity, LinkTarget, OutlineItem, Rect, SearchHit, SearchOptions, Selection, TextPos};
 use std::cell::RefCell;
 use std::collections::BTreeSet;

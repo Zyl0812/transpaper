@@ -45,7 +45,11 @@ struct Form {
     key: Entity<InputState>,
     parallel: Entity<InputState>,
     auto: bool,
+    /// 联网核对文献信息。
+    check: bool,
     side: bool,
+    /// 侧栏收起时停上去就浮出来。
+    hover: bool,
     base: Provider,
     testing: bool,
     result: Option<Result<String, String>>,
@@ -58,7 +62,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
         return;
     }
     let c = Shell::config(cx);
-    let (p, auto, side) = (c.provider.clone(), c.auto_translate, c.side_tabs);
+    let (p, auto, check, side, hover) = (c.provider.clone(), c.auto_translate, !c.local_meta, c.side_tabs, c.side_hover);
     let form = cx.new(|cx| {
         let url = cx.new(|cx| InputState::new(window, cx).placeholder("https://…/v1").default_value(p.base_url.clone()));
         // 手改地址时，上面选中的服务商跟着变。
@@ -70,7 +74,9 @@ pub fn open(window: &mut Window, cx: &mut App) {
             key: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("本地模型可留空").default_value(p.api_key.clone())),
             parallel: cx.new(|cx| InputState::new(window, cx).default_value(p.concurrency.to_string())),
             auto,
+            check,
             side,
+            hover,
             base: p,
             testing: false,
             result: None,
@@ -225,15 +231,26 @@ impl Form {
             f.auto = *on;
             cx.notify();
         }));
+        let check = Switch::new("check").accessibility_label("联网核对文献信息").checked(self.check).on_change(cx.listener(|f, on: &bool, _, cx| {
+            f.check = *on;
+            cx.notify();
+        }));
+        let hover = Switch::new("hover").accessibility_label("鼠标移到侧边栏时自动展开").checked(self.hover).on_change(cx.listener(|f, on: &bool, _, cx| {
+            f.hover = *on;
+            cx.notify();
+        }));
         v_flex()
             .gap_3()
             .child(title("阅读与界面", "", cx))
             .child(row("打开时自动翻译英文 PDF", "关闭时只显示原文，点工具栏的「双栏对照」再翻译", auto, cx))
+            .child(row("联网核对文献信息", "打开论文时用上面印的 DOI 或 arXiv 编号查作者、年份等，只发送编号", check, cx))
             .child(v_flex().gap_2().pt_1().child(div().text_sm().child("标签位置")).child(h_flex().gap_3().child(self.layout(false, "顶部横栏", cx)).child(self.layout(
                 true,
                 "左侧边栏",
                 cx,
             ))))
+            // 只对侧边栏有用。
+            .children(self.side.then(|| row("鼠标移到侧边栏时自动展开", "只在侧边栏收起时有用；关闭时点标题栏左边的按钮展开和收起", hover, cx)))
             .into_any_element()
     }
 
@@ -377,9 +394,9 @@ impl Render for Form {
             .child(h_flex().h(height).items_start().child(self.nav(cx)).child(div().id("pane").flex_1().min_w_0().h_full().pl_5().pr_1().overflow_y_scroll().child(pane)))
             .child(h_flex().gap_2().justify_end().child(Button::new("cancel").ghost().label("取消").on_click(|_, window, cx| window.close_dialog(cx))).child(
                 Button::new("save").primary().label("保存").on_click(cx.listener(|f, _, window, cx| {
-                    let (p, auto, side) = (f.provider(cx), f.auto, f.side);
+                    let (p, auto, check, side, hover) = (f.provider(cx), f.auto, f.check, f.side, f.hover);
                     window.close_dialog(cx);
-                    Shell::save(p, auto, side, cx);
+                    Shell::save(p, auto, !check, side, hover, cx);
                 })),
             ))
     }

@@ -3,7 +3,7 @@
 mod parts;
 
 use super::Shell;
-use crate::doc_view::{Shelf, blocking};
+use crate::doc_view::{Refs, Shelf, blocking};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
@@ -17,6 +17,7 @@ use std::time::Duration;
 use transpaper_engine::progress::{self, Progress};
 use transpaper_engine::provider::Provider;
 use transpaper_engine::session::Session;
+use transpaper_library::meta::Meta;
 use transpaper_library::papers::{Paper, Papers};
 use transpaper_library::{brand, config};
 
@@ -68,13 +69,14 @@ pub(super) struct Home {
 #[derive(Clone)]
 struct Row {
     paper: Paper,
+    meta: Option<Meta>,
     found: Option<Found>,
     open: bool,
 }
 
 impl Home {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Home {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索标题或文件名"));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索标题、作者或文件名"));
         cx.subscribe(&query, |_, _, e: &InputEvent, cx| {
             if let InputEvent::Change = e {
                 cx.notify();
@@ -189,14 +191,18 @@ impl Shell {
         let count = |f: Filter| papers.iter().filter(|p| f.keeps(progress(p))).count();
         let filter = parts::filters(self.home.filter, count, cx);
         let open = |hash: &str| self.docs.iter().any(|d| d.read(cx).session().is_some_and(|s| s.hash() == hash));
-        let row = |paper: Paper| Row { found: found(&paper), open: open(&paper.hash), paper };
+        let meta = |p: &Paper| cx.global::<Refs>().0.get(&p.hash).cloned();
+        let row = |paper: Paper| Row { found: found(&paper), meta: meta(&paper), open: open(&paper.hash), paper };
         // 继续阅读：最近打开、还没读完的那篇；都读完了就是最近打开的那篇。文件不见的不算，也不跟着搜索和筛选变。
         let here = |p: &&Paper| !found(p).is_some_and(|f| f.missing);
         let last = papers.iter().filter(here).find(|p| p.page > 0 && p.read() < 100).or_else(|| papers.iter().find(here)).cloned().map(row);
         let rows: Rc<[Row]> = papers
             .into_iter()
             .filter(|p| self.home.filter.keeps(progress(p)))
-            .filter(|p| query.is_empty() || p.title.to_lowercase().contains(&query) || p.file_name().to_lowercase().contains(&query))
+            .filter(|p| {
+                let named = |p: &Paper| p.title.to_lowercase().contains(&query) || p.file_name().to_lowercase().contains(&query);
+                query.is_empty() || named(p) || cx.global::<Refs>().0.get(&p.hash).is_some_and(|m| m.mentions(&query))
+            })
             .map(row)
             .collect();
         let shell = cx.entity();

@@ -7,6 +7,7 @@ pub mod brand;
 pub mod config;
 pub mod export;
 pub mod log;
+pub mod meta;
 pub mod notebook;
 pub mod papers;
 

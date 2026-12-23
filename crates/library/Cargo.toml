@@ -13,6 +13,8 @@ serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 jiff = "1"
+regex = "1"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 # DPAPI 加密密钥（config.rs）。
 [target.'cfg(windows)'.dependencies]

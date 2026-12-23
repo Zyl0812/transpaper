@@ -1,10 +1,12 @@
 //! 放在左侧栏的标签：竖排能看全论文名，开得多也不挤。
 //!
-//! 收起来只剩一列小方标；指针停上去整栏浮出来盖在正文上，方标的位置不动，看清名字直接点。
+//! 收起来只剩一列小方标，停在方标上显示论文名。设置里可以改成指针停上去整栏浮出来：盖在正文上，
+//! 方标的位置不动，看清名字直接点。
 
 use super::Shell;
 use super::mark::mark;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, SharedString, Window, div, px};
@@ -69,6 +71,9 @@ impl Shell {
             }
             return;
         }
+        if !Self::config(cx).side_hover {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
             let _ = this.update(cx, |s, cx| {
@@ -86,12 +91,15 @@ impl Shell {
         let (hover, on, line, accent) = (theme.sidebar_accent, theme.sidebar_accent, theme.sidebar_border, theme.primary);
         // 展开、收起、浮出三种样子里每行的高和方标的位置都一样，指针下面的标签不会跑掉。
         let named = !folded || self.peek.open;
+        // 不会浮出来时，名字放在提示里。
+        let hint = folded && !Self::config(cx).side_hover;
         let row = |tall: f32| h_flex().w_full().h(px(tall)).px(px(6.0)).gap_2p5().rounded_md().text_sm().cursor_pointer().hover(move |s| s.bg(hover));
         let home = row(36.0)
             .id("side-home")
             .when(self.at_home(), |s| s.bg(on))
             .child(h_flex().w(px(TILE)).flex_shrink_0().justify_center().child(Icon::default().data(include_bytes!("../../icons/house.svg"))))
             .children(named.then_some("首页"))
+            .when(hint, |s| s.tooltip(|window, cx| Tooltip::new("首页").build(window, cx)))
             .on_click(cx.listener(|s, _, window, cx| s.go_home(window, cx)));
         let tabs: Vec<_> = self
             .docs
@@ -123,6 +131,10 @@ impl Shell {
                     .children(here.then(|| div().absolute().left(px(-5.0)).top(px(12.0)).w(px(3.0)).h(px(22.0)).rounded_full().bg(accent)))
                     .child(tile)
                     .children(text)
+                    .when(hint, |s| {
+                        let name = name.clone();
+                        s.tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+                    })
                     .on_click(cx.listener(move |s, _, window, cx| s.activate(i, window, cx)))
                     .on_drag(Dragged(i, name), |d, _, _, cx| cx.new(|_| d.clone()))
                     // 从上往下拖落在它后面，从下往上拖落在它前面，线画在对应的一侧。

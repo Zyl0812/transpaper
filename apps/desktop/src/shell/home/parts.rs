@@ -11,8 +11,9 @@ use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, Div, ElementId, Entity, FontWeight, SharedString, Window, div, px, relative};
+use gpui_kit::{AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FontWeight, SharedString, Window, div, px, relative};
 use transpaper_engine::progress::Progress;
+use transpaper_library::meta::State;
 use transpaper_library::papers::Paper;
 
 /// 每行一样高，几百篇也只画看得见的。
@@ -133,7 +134,7 @@ impl RenderOnce for Resume {
         let (ink, muted, line, soft) = (theme.foreground, theme.muted_foreground, theme.border, theme.muted);
         let short = window.viewport_size().height < px(SHORT);
         let tight = room(window, self.side) < TIGHT;
-        let Row { paper, found, open } = self.row;
+        let Row { paper, found, open, .. } = self.row;
         let name: SharedString = paper.name().into();
         let place = if paper.page == 0 { format!("共 {} 页，还没开始读", paper.pages) } else { format!("读到第 {} 页，共 {} 页", paper.page, paper.pages) };
         let place = Some(paper.when()).filter(|w| !w.is_empty()).map(|w| format!("{place} · {w}")).unwrap_or(place);
@@ -236,11 +237,17 @@ pub(super) fn room(window: &Window, side: f32) -> f32 {
 /// `room` 是内容区的宽度。
 pub(super) fn paper_row(i: usize, r: &Row, room: f32, shell: &Entity<Shell>, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    let (muted, hover, line, warning) = (theme.muted_foreground, theme.accent, theme.border, theme.warning);
+    let (ink, muted, hover, line, warning) = (theme.foreground, theme.muted_foreground, theme.accent, theme.border, theme.warning);
     let (narrow, tight) = (room < NARROW, room < TIGHT);
     let missing = r.found.is_some_and(|f| f.missing);
     let name: SharedString = r.paper.name().into();
-    let mut about = vec![r.paper.file_name(), format!("{} 页", r.paper.pages)];
+    // 作者、年份、刊物在前：比文件名更认得出是哪篇。
+    let mut about: Vec<String> = r.meta.iter().map(|m| m.brief()).filter(|b| !b.is_empty()).collect();
+    // 认出了作者，文件名就只在悬停时显示。
+    let known = r.meta.as_ref().is_some_and(|m| !m.authors.is_empty());
+    let full: SharedString = if known { format!("{name}\n{}", r.paper.file_name()).into() } else { name.clone() };
+    about.extend((!known).then(|| r.paper.file_name()));
+    about.push(format!("{} 页", r.paper.pages));
     about.extend(Some(r.paper.when()).filter(|w| !w.is_empty()).map(|w| format!("{w} 打开")));
     let note = if missing {
         Some(h_flex().flex_shrink_0().gap_1().text_color(warning).child(Icon::new(IconName::TriangleAlert).xsmall()).child("文件已移动或删除"))
@@ -249,15 +256,25 @@ pub(super) fn paper_row(i: usize, r: &Row, room: f32, shell: &Entity<Shell>, cx:
     } else {
         None
     };
+    let pending = r.meta.as_ref().is_some_and(|m| m.state == State::Pending).then(|| {
+        let info = info(r);
+        tag("待确认", cx).id(("pending", i)).hover(move |s| s.text_color(ink)).tooltip(|window, cx| Tooltip::new("文献信息还没有核实，点击查看").build(window, cx)).on_click(info)
+    });
     let text = v_flex()
         .flex_1()
         .min_w_0()
         .gap_0p5()
-        .child(div().id(("name", i)).text_sm().font_weight(FontWeight::MEDIUM).truncate().when(missing, |s| s.text_color(muted)).child(name.clone()).tooltip({
-            let name = name.clone();
-            move |window, cx| Tooltip::new(name.clone()).build(window, cx)
-        }))
-        .child(h_flex().gap_2().text_xs().text_color(muted).child(div().truncate().child(about.join(" · "))).children(note));
+        .child(
+            div()
+                .id(("name", i))
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .truncate()
+                .when(missing, |s| s.text_color(muted))
+                .child(name.clone())
+                .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx)),
+        )
+        .child(h_flex().gap_2().text_xs().text_color(muted).child(div().truncate().child(about.join(" · "))).children(pending).children(note));
     let button = |id: &'static str, icon: IconName, tip: &'static str| Button::new((id, i)).ghost().xsmall().icon(icon).tooltip(tip);
     let (path, gone, opened) = (r.paper.path.clone(), r.paper.clone(), r.paper.clone());
     let (remove, show) = (shell.clone(), shell.clone());
@@ -267,6 +284,7 @@ pub(super) fn paper_row(i: usize, r: &Row, room: f32, shell: &Entity<Shell>, cx:
         .gap_0p5()
         .invisible()
         .group_hover("paper", |s| s.visible())
+        .child(button("info", IconName::Info, "文献信息").on_click(info(r)))
         .children((!missing).then(|| {
             button("reveal", IconName::FolderOpen, "打开所在文件夹").on_click(move |_, _, cx| {
                 cx.stop_propagation();
@@ -297,6 +315,15 @@ pub(super) fn paper_row(i: usize, r: &Row, room: f32, shell: &Entity<Shell>, cx:
             })
             .on_click(move |_, window, cx| show.update(cx, |s, cx| s.open_paper(&opened, window, cx))),
     )
+}
+
+/// 打开这一篇的文献信息。
+fn info(r: &Row) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<> {
+    let (paper, meta) = (r.paper.clone(), r.meta.clone());
+    move |_, window, cx| {
+        cx.stop_propagation();
+        crate::paper_info::open(paper.clone(), meta.clone(), window, cx);
+    }
 }
 
 /// 读了多少：横条加数字。各行的条和数字分别对齐成一列。

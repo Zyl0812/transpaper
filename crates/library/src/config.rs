@@ -20,8 +20,12 @@ pub struct Config {
     pub side_tabs: bool,
     /// 侧栏收成一列小方标。
     pub side_folded: bool,
+    /// 侧栏收起时，指针停上去就浮出来；关着时只能点按钮展开。
+    pub side_hover: bool,
     /// 打开英文 PDF 时自动双栏翻译；关着时只显示原文。
     pub auto_translate: bool,
+    /// 文献信息只从 PDF 里认，不联网核对编号。
+    pub local_meta: bool,
 }
 
 fn dir(var: &str) -> PathBuf {

@@ -5,7 +5,7 @@ mod mark;
 mod panels;
 mod side;
 
-use crate::doc_view::{Book, Columns, DocView, Shelf, Side, State};
+use crate::doc_view::{Book, Columns, DocView, Refs, Shelf, Side, State};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use transpaper_engine::provider::{Failure, Provider};
 use transpaper_engine::session::Status;
 use transpaper_library::config::Config;
+use transpaper_library::meta::{Meta, Metas};
 use transpaper_library::notebook::Notebook;
 use transpaper_library::papers::Papers;
 
@@ -66,6 +67,7 @@ impl Shell {
         cx.set_global(Book(Notebook::open()));
         cx.set_global(Shared { config: Config::load(), shell: cx.weak_entity() });
         cx.set_global(Shelf(Papers::open()));
+        cx.set_global(Refs(Metas::open()));
         let home = home::Home::new(window, cx);
         let mut s = Shell { docs: Vec::new(), active: 0, away: false, home, peek: Default::default(), drawer: None, find, focus: cx.focus_handle() };
         // 关窗口时文档不会逐个关闭，在这里记下各自读到哪了。
@@ -84,11 +86,13 @@ impl Shell {
     }
 
     /// 保存设置，所有打开的文档换用新模型；自动翻译从下一份打开的文档起生效。
-    pub fn save(p: Provider, auto_translate: bool, side_tabs: bool, cx: &mut App) {
+    pub fn save(p: Provider, auto_translate: bool, local_meta: bool, side_tabs: bool, side_hover: bool, cx: &mut App) {
         let g = cx.global_mut::<Shared>();
         g.config.provider = p;
         g.config.auto_translate = auto_translate;
+        g.config.local_meta = local_meta;
         g.config.side_tabs = side_tabs;
+        g.config.side_hover = side_hover;
         g.config.save();
         let shell = g.shell.clone();
         let _ = shell.update(cx, |s, cx| {
@@ -97,6 +101,24 @@ impl Shell {
             s.survey(cx);
             cx.notify();
         });
+    }
+
+    /// 存用户确认过的文献信息；列表和标签上的名字跟着变。
+    pub fn confirm(m: Meta, window: &mut Window, cx: &mut App) {
+        let (hash, title) = (m.hash.clone(), m.title.clone());
+        if let Err(e) = cx.update_global(|r: &mut Refs, _| r.0.confirm(m)) {
+            return window.push_notification(Notification::error(format!("保存失败：{e}")), cx);
+        }
+        if !title.is_empty() {
+            Shelf::change(cx, |b| b.named(&hash, &title));
+            let shell = cx.global::<Shared>().shell.clone();
+            let _ = shell.update(cx, |s, cx| {
+                for d in s.docs.iter().filter(|d| d.read(cx).session().is_some_and(|s| s.hash() == hash)).cloned().collect::<Vec<_>>() {
+                    d.update(cx, |d, cx| d.rename(&title, cx));
+                }
+            });
+        }
+        cx.refresh_windows();
     }
 
     fn flip_fold(cx: &mut App) {

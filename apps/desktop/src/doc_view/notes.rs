@@ -3,6 +3,7 @@
 //! 数据在全局的 `Book` 里：别的标签页改了、agent 在另一个进程里改了，都由它通知到每份文档。
 
 use super::{Answer, DocView, Goal, Mark, Side, blocking};
+use crate::shell::Shell;
 use gpui_kit::component::WindowExt;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::component::notification::Notification;
@@ -12,6 +13,7 @@ use reader_core::Rect;
 use transpaper_engine::align;
 use transpaper_library::export::place;
 use transpaper_library::log::Record;
+use transpaper_library::meta::{self, Metas, State};
 use transpaper_library::notebook::{Annotation, Color, Example, Notebook, Source, Word, key};
 use transpaper_library::now;
 use transpaper_library::papers::Papers;
@@ -33,6 +35,11 @@ impl Shelf {
         }
     }
 }
+
+/// 各篇的文献信息。
+pub struct Refs(pub Metas);
+
+impl Global for Refs {}
 
 /// 改批注或生词本；写不进磁盘时告诉用户。
 pub fn change(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut Notebook) -> std::io::Result<()>) -> bool {
@@ -69,11 +76,12 @@ pub(super) struct NoteMark {
 }
 
 impl DocView {
-    /// 记到首页的列表里；第一次打开的再认一下文献名。
+    /// 记到首页的列表里；第一次打开的再认一下文献名和文献信息。
     pub(super) fn shelve(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.session().cloned() else { return };
         let (hash, path, pages) = (s.hash().to_string(), self.path.clone(), s.left().page_count());
         Shelf::change(cx, |b| b.opened(&hash, &path, pages));
+        let mut named = false;
         if let Some(p) = cx.global::<Shelf>().0.get(&hash).cloned() {
             self.seen = p.seen();
             // 命令行、生词本指定了页码的，以那个为准。
@@ -84,19 +92,44 @@ impl DocView {
             }
             if !p.title.is_empty() {
                 self.name = p.title.into();
-                return;
+                named = true;
             }
         }
-        let title = blocking("title", move || s.title());
+        let wanted = cx.global::<Refs>().0.wanted(&hash);
+        let online = !Shell::config(cx).local_meta;
         cx.spawn(async move |this, cx| {
-            let Ok(Some(title)) = title.recv().await else { return };
-            let _ = this.update(cx, |v, cx| {
-                Shelf::change(cx, |b| b.named(&hash, &title));
-                v.name = title.into();
-                cx.notify();
+            if !named {
+                let s = s.clone();
+                if let Ok(Some(title)) = blocking("title", move || s.title()).recv().await {
+                    let _ = this.update(cx, |v, cx| v.rename(&title, cx));
+                }
+            }
+            if !wanted {
+                return;
+            }
+            let Ok(m) = blocking("meta", move || meta::identify(&s, online)).recv().await else { return };
+            // 核对过的标题比从版面上认的准。
+            let title = Some(m.title.clone()).filter(|t| !t.is_empty() && m.state != State::Unknown);
+            // 这时标签可能已经关了，结果照样存下。
+            cx.update(|cx| {
+                if let Err(e) = cx.update_global(|r: &mut Refs, _| r.0.found(m)) {
+                    tracing::warn!("保存文献信息失败：{e}");
+                }
+                cx.refresh_windows();
             });
+            if let Some(title) = title {
+                let _ = this.update(cx, |v, cx| v.rename(&title, cx));
+            }
         })
         .detach();
+    }
+
+    /// 换文献名，首页的列表跟着变。
+    pub fn rename(&mut self, title: &str, cx: &mut Context<Self>) {
+        let Some(hash) = self.session().map(|s| s.hash().to_string()) else { return };
+        Shelf::change(cx, |b| b.named(&hash, title));
+        self.name = title.to_string().into();
+        cx.notify();
     }
 
     /// 记下读到哪了。还没显示过的不记，免得盖掉上次的位置。

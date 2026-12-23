@@ -8034,10 +8034,12 @@ version = "0.2.0"
 dependencies = [
  "jiff 1.1.1",
  "reader-core",
+ "regex",
  "serde",
  "serde_json",
  "tracing",
  "transpaper-engine",
+ "ureq",
  "windows-sys 0.61.2",
 ]
 

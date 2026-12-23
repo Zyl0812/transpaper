@@ -13,7 +13,9 @@ use transpaper_engine::session::{Session, Status};
 use transpaper_library::config::{self, Config};
 use transpaper_library::export::{self, Format};
 use transpaper_library::log::Record;
+use transpaper_library::meta::{Metas, State};
 use transpaper_library::notebook::{Annotation, Color, Example, Notebook, Source, Word, key};
+use transpaper_library::papers::Papers;
 use transpaper_library::{app, now};
 
 /// 一次最多读几页：再多，结果会把 agent 的上下文塞满。
@@ -81,7 +83,7 @@ pub fn all() -> Vec<Tool> {
     vec![
         Tool {
             name: "list_documents",
-            about: "最近打开的、以及有批注或生词的 PDF：路径、标题、批注数和生词数。",
+            about: "最近打开的、以及有批注或生词的 PDF：路径、标题、文献信息（作者、刊物、年份、编号）、批注数和生词数。",
             schema: object(json!({}), &[]),
             effect: Effect::Reads,
             online: false,
@@ -355,12 +357,18 @@ fn index(page: usize, count: usize) -> Result<usize, String> {
 }
 
 fn documents(_: Value) -> Result<Value, String> {
-    let list = Library::open();
+    let (list, papers, metas) = (Library::open(), Papers::open().list(), Metas::open());
     let rows = list.known().into_iter().map(|s| {
         let mine = |x: &Source| !s.hash.is_empty() && x.hash == s.hash;
         let notes = list.book.notes.rows().iter().filter(|a| mine(&a.source)).count();
         let words = list.book.words.rows().iter().filter(|w| w.examples.iter().filter_map(|e| e.source.as_ref()).any(mine)).count();
-        json!({"title": s.title, "path": s.path, "exists": s.path.is_file(), "annotations": notes, "words": words})
+        // 最近列表里只有路径，哈希从打开过的论文里找。
+        let hash = if s.hash.is_empty() { papers.iter().find(|p| p.path == s.path).map_or("", |p| &p.hash) } else { &s.hash };
+        let mut out = json!({"title": s.title, "path": s.path, "exists": s.path.is_file(), "annotations": notes, "words": words});
+        if let Some(m) = metas.get(hash).filter(|m| m.state != State::Unknown) {
+            out["paper"] = json!({"title": m.title, "authors": m.authors, "venue": m.venue, "year": m.year, "volume": m.volume, "issue": m.issue, "pages": m.pages, "doi": m.doi, "arxiv": m.arxiv, "confirmed": m.state != State::Pending});
+        }
+        out
     });
     Ok(json!({"documents": rows.collect::<Vec<_>>()}))
 }

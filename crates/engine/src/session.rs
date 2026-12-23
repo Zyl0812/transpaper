@@ -14,7 +14,7 @@ use crate::segment::{self, Page, Survey, Unit};
 use crate::translate::{self, lookup::Card};
 use crate::typeset::{self, Target};
 use reader_core::ocr::OcrCacheRef;
-use reader_core::{CancelToken, Document, OcrCache, OcrEngine, OcrParams, Result};
+use reader_core::{CancelToken, Document, OcrCache, OcrEngine, OcrParams, Result, TextPage};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -166,6 +166,14 @@ impl Session {
     /// 从 `page` 往后看几页，是不是英文；文字太少（比如扫描件还没识别）时返回 `None`。
     pub fn english(&self, page: usize) -> Option<bool> {
         language::english(&self.inner.doc, page)
+    }
+
+    /// 一页的文字；扫描页先识别。放在后台线程调用。
+    pub fn text(&self, page: usize) -> Option<Arc<TextPage>> {
+        let i = &self.inner;
+        let t = i.doc.text_page(page).ok()?;
+        let blank = t.chars.is_empty() && i.survey.get_or_init(|| Survey::new(&i.doc, &i.stop).ok()).as_ref().and_then(|s| i.cut(page, s).ok()).is_some_and(|p| scanned(&p));
+        if blank && i.recognize(page) { i.doc.text_page(page).ok() } else { Some(t) }
     }
 
     /// 文献名：先信文件自带的标题，不像样时取首页最大的那行标题。会切分首页，放在后台线程调用。
