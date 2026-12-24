@@ -179,6 +179,8 @@ pub struct DocView {
     /// 两栏在窗口里的左上角。
     origin: [Point<Pixels>; 2],
     hover: Option<(Side, usize, Spot)>,
+    /// 指针停在还没有译文的一句上：哪一栏、哪一页、第几段第几句。
+    bare: Option<(Side, usize, (usize, usize))>,
     marks: [Vec<Mark>; 2],
     selection: Option<(Side, Selection)>,
     /// 正在拖选：光标所在的页和行。
@@ -248,6 +250,7 @@ impl DocView {
             }),
             origin: Default::default(),
             hover: None,
+            bare: None,
             marks: Default::default(),
             selection: None,
             dragging: None,
@@ -542,12 +545,18 @@ impl DocView {
         if std::mem::replace(&mut self.over_link, link) != link {
             cx.notify();
         }
-        self.set_hover(spot, cx);
+        // 没译的段落两栏都是原文，位置也相同。
+        let bare = hit.filter(|_| spot.is_none()).and_then(|(page, p)| {
+            let s = self.session()?;
+            let done = s.page(page);
+            Some((side, page, align::near_sentence(&*s.cut(page)?, done.as_ref().map(|d| &*d.1), p)?))
+        });
+        self.set_hover(spot, bare, cx);
     }
 
-    fn set_hover(&mut self, spot: Option<(Side, usize, Spot)>, cx: &mut Context<Self>) {
-        if self.hover != spot {
-            self.hover = spot;
+    fn set_hover(&mut self, spot: Option<(Side, usize, Spot)>, bare: Option<(Side, usize, (usize, usize))>, cx: &mut Context<Self>) {
+        if (self.hover, self.bare) != (spot, bare) {
+            (self.hover, self.bare) = (spot, bare);
             if self.picked.is_none() {
                 self.mark(cx);
                 cx.notify();
@@ -698,16 +707,29 @@ impl DocView {
     pub fn mark(&mut self, cx: &App) {
         let mut marks: [Vec<Mark>; 2] = Default::default();
         let color = wash(Shell::config(cx).sentence_color.unwrap_or(SENTENCE));
+        let tint = !Shell::config(cx).plain_hover;
         let target = match &self.picked {
             Some(p) => p.spot.map(|s| (p.side, p.page, s)),
-            None => self.hover,
+            None => self.hover.filter(|_| tint),
         };
+        // 只显示一栏时没有对应句可比，用足颜色。
+        let near = if self.columns == Columns::Both { fainter(color) } else { color };
+        if let Some((side, page, at)) = self.bare.filter(|_| tint && self.picked.is_none())
+            && let Some(s) = self.session()
+            && let Some(src) = s.cut(page)
+            && !align::translated(s.page(page).as_ref().map(|d| &*d.1), at.0)
+        {
+            for rect in align::sentence_rects(&src, at) {
+                marks[side as usize].push(Mark { page, rect, color: near });
+                marks[side.other() as usize].push(Mark { page, rect, color });
+            }
+        }
         if let Some((side, page, spot)) = target
             && let Some((src, c)) = self.session().and_then(|s| s.page(page))
         {
             let mut add = |to: Side, rects: Vec<Rect>, color: u32| marks[to as usize].extend(rects.into_iter().map(|rect| Mark { page, rect, color }));
             for (to, rects) in [(Side::Left, align::source_rects(&src, &c, spot)), (Side::Right, align::target_rects(&c, spot))] {
-                add(to, rects, if to == side { fainter(color) } else { color });
+                add(to, rects, if to == side { near } else { color });
             }
             if let Some(p) = &self.picked {
                 // 模型还没答时，数字、缩写这类两边写法相同的词先在本地对上。
@@ -943,7 +965,7 @@ impl DocView {
             )
             .on_hover(cx.listener(|v, inside: &bool, _, cx| {
                 if !inside {
-                    v.set_hover(None, cx)
+                    v.set_hover(None, None, cx)
                 }
             }))
             .on_scroll(cx.listener(move |v, e, _, cx| v.wheel(side, e, cx)))

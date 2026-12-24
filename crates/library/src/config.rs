@@ -28,6 +28,8 @@ pub struct Config {
     pub stacked: bool,
     /// 悬停句子的底色（0xRRGGBB，白纸上看到的颜色）；没选过用默认的。
     pub sentence_color: Option<u32>,
+    /// 悬停句子时不加底色。
+    pub plain_hover: bool,
     /// 文献信息只从 PDF 里认，不联网核对编号。
     pub local_meta: bool,
 }

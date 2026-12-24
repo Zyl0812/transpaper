@@ -38,23 +38,45 @@ pub fn at_source(page: &Page, c: &Composed, p: Point) -> Option<Spot> {
 /// 同 `at_source`，但词与词、行与行之间的空隙归最近的字，移动时高亮不闪。
 pub fn near_source(page: &Page, c: &Composed, p: Point) -> Option<Spot> {
     at_source(page, c, p).or_else(|| {
-        let mut best: Option<((bool, f32), Spot)> = None;
-        for (block, b) in c.blocks.iter().enumerate() {
+        let parts = c.blocks.iter().enumerate().flat_map(|(block, b)| {
             let u = &page.units[b.unit];
-            for (target, t) in b.targets.iter().enumerate() {
-                for &i in t.from.iter().filter_map(|&k| u.sentences.get(k)).flat_map(|s| &s.chars) {
-                    let r = page.text.chars[i].quad.bbox();
-                    let (dx, dy) = ((r.x0 - p.x).max(p.x - r.x1).max(0.0), (r.y0 - p.y).max(p.y - r.y1).max(0.0));
-                    // 同一行的优先：词间的空隙不能归到上一行或下一行的句子。
-                    let far = (dy > 0.0, dx + 4.0 * dy);
-                    if dx < 1.5 * u.size && dy < 0.6 * u.size && best.is_none_or(|(d, _)| far < d) {
-                        best = Some((far, Spot { block, target }));
-                    }
-                }
+            b.targets.iter().enumerate().flat_map(move |(target, t)| t.from.iter().filter_map(|&k| u.sentences.get(k)).map(move |s| (Spot { block, target }, u.size, s)))
+        });
+        nearest(page, parts, p)
+    })
+}
+
+/// 一点落在哪一句还没有译文的原文上：第几段、第几句。整页没译时 `c` 为空。
+pub fn near_sentence(page: &Page, c: Option<&Composed>, p: Point) -> Option<(usize, usize)> {
+    nearest(page, page.units.iter().enumerate().filter(|(i, _)| !translated(c, *i)).flat_map(|(i, u)| u.sentences.iter().enumerate().map(move |(k, s)| ((i, k), u.size, s))), p)
+}
+
+/// 一句原文的位置。
+pub fn sentence_rects(page: &Page, (unit, sentence): (usize, usize)) -> Vec<Rect> {
+    page.units.get(unit).and_then(|u| u.sentences.get(sentence)).map(|s| char_rects(page, &s.chars)).unwrap_or_default()
+}
+
+/// 这一段已经有译文。
+pub fn translated(c: Option<&Composed>, unit: usize) -> bool {
+    c.is_some_and(|c| c.blocks.iter().any(|b| b.unit == unit))
+}
+
+fn nearest<'a, K: Copy>(page: &Page, parts: impl Iterator<Item = (K, f32, &'a Sentence)>, p: Point) -> Option<K> {
+    let mut best: Option<((bool, f32), K)> = None;
+    for (key, size, s) in parts {
+        let far = |&i: &usize| {
+            let r = page.text.chars[i].quad.bbox();
+            let (dx, dy) = ((r.x0 - p.x).max(p.x - r.x1).max(0.0), (r.y0 - p.y).max(p.y - r.y1).max(0.0));
+            // 同一行的优先：词间的空隙不能归到上一行或下一行的句子。
+            (dx < 1.5 * size && dy < 0.6 * size).then_some((dy > 0.0, dx + 4.0 * dy))
+        };
+        for d in s.chars.iter().filter_map(far) {
+            if best.is_none_or(|b| d < b.0) {
+                best = Some((d, key));
             }
         }
-        best.map(|b| b.1)
-    })
+    }
+    best.map(|b| b.1)
 }
 
 /// 一句译文对应的原文在左栏的位置。

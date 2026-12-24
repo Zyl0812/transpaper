@@ -57,6 +57,8 @@ struct Form {
     side: bool,
     /// 侧栏收起时停上去就浮出来。
     hover: bool,
+    /// 悬停句子时加底色。
+    tint: bool,
     /// 悬停句子的底色。
     color: u32,
     custom: Entity<ColorPickerState>,
@@ -72,7 +74,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
         return;
     }
     let c = Shell::config(cx);
-    let (p, auto, check, side, hover) = (c.provider.clone(), c.auto_translate, !c.local_meta, c.side_tabs, c.side_hover);
+    let (p, auto, check, side, hover, tint) = (c.provider.clone(), c.auto_translate, !c.local_meta, c.side_tabs, c.side_hover, !c.plain_hover);
     let color = c.sentence_color.unwrap_or(SENTENCE);
     let form = cx.new(|cx| {
         let url = cx.new(|cx| InputState::new(window, cx).placeholder("https://…/v1").default_value(p.base_url.clone()));
@@ -96,6 +98,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
             check,
             side,
             hover,
+            tint,
             color,
             custom,
             base: p,
@@ -290,34 +293,35 @@ impl Form {
         let sample = |text: &'static str| {
             div().relative().px_1().text_sm().text_color(gpui_kit::black()).child(text).child(div().absolute().inset_0().rounded(px(2.0)).bg(rgba(wash(self.color))))
         };
+        let tint = Switch::new("tint").accessibility_label("悬停句子时加底色").checked(self.tint).on_change(cx.listener(|f, on: &bool, _, cx| {
+            f.tint = *on;
+            cx.notify();
+        }));
+        let palette = self.tint.then(|| {
+            h_flex()
+                .gap_2()
+                .children(swatches)
+                .child(div().w(px(1.0)).h(px(18.0)).mx_1().bg(line))
+                .child(ColorPicker::new(&self.custom).small().accessibility_label("自选悬停底色"))
+                .child(div().text_xs().text_color(muted).child("自选"))
+        });
+        let preview = self.tint.then(|| {
+            h_flex()
+                .gap_3()
+                .px_3()
+                .py_2p5()
+                .rounded_md()
+                .border_1()
+                .border_color(line)
+                .bg(gpui_kit::white())
+                .child(sample("Attention is all you need."))
+                .child(sample("你只需要注意力。"))
+        });
         v_flex()
             .gap_2()
-            .child(
-                v_flex()
-                    .gap_0p5()
-                    .child(div().text_sm().child("悬停句子的底色"))
-                    .child(div().text_xs().text_color(muted).child("指针停在句子上时，两栏对应句的颜色；选得太深会自动调淡，保证字看得清")),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .children(swatches)
-                    .child(div().w(px(1.0)).h(px(18.0)).mx_1().bg(line))
-                    .child(ColorPicker::new(&self.custom).small().accessibility_label("自选悬停底色"))
-                    .child(div().text_xs().text_color(muted).child("自选")),
-            )
-            .child(
-                h_flex()
-                    .gap_3()
-                    .px_3()
-                    .py_2p5()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(line)
-                    .bg(gpui_kit::white())
-                    .child(sample("Attention is all you need."))
-                    .child(sample("你只需要注意力。")),
-            )
+            .child(row("悬停句子时加底色", "指针停在句子上时，标出两栏的对应句；选得太深会自动调淡，保证字看得清", tint, cx).border_b_0().pb_0())
+            .children(palette)
+            .children(preview)
     }
 
     fn reading(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -493,12 +497,13 @@ impl Render for Form {
             .child(h_flex().h(height).items_start().child(self.nav(cx)).child(div().id("pane").flex_1().min_w_0().h_full().pl_5().pr_1().overflow_y_scroll().child(pane)))
             .child(h_flex().gap_2().justify_end().child(Button::new("cancel").ghost().label("取消").on_click(|_, window, cx| window.close_dialog(cx))).child(
                 Button::new("save").primary().label("保存").on_click(cx.listener(|f, _, window, cx| {
-                    let (p, auto, check, side, hover, color) = (f.provider(cx), f.auto, f.check, f.side, f.hover, f.color);
+                    let (p, auto, check, side, hover, tint, color) = (f.provider(cx), f.auto, f.check, f.side, f.hover, f.tint, f.color);
                     window.close_dialog(cx);
                     Shell::save(cx, |c| {
                         c.provider = p;
                         (c.auto_translate, c.local_meta) = (auto, !check);
                         (c.side_tabs, c.side_hover) = (side, hover);
+                        c.plain_hover = !tint;
                         c.sentence_color = (color != SENTENCE).then_some(color);
                     });
                 })),
