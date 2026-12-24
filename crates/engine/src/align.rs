@@ -3,7 +3,7 @@
 use crate::compose::Composed;
 use crate::segment::{Page, Sentence, extent};
 use crate::typeset::{Ink, Placed};
-use reader_core::{Point, Rect, TextPage};
+use reader_core::{Point, Rect, TextLine, TextPage};
 use std::ops::Range;
 
 /// 一页里的一句译文。
@@ -165,6 +165,38 @@ pub fn covered(c: &Composed, rects: &[Rect]) -> Vec<Spot> {
         }
     }
     out
+}
+
+/// 拖选到 `p` 时光标在第几行、第几个字。`from` 是上一刻所在的行，松手前留在它那一栏，直到指针真的碰到别栏的字。
+///
+/// 内核的 `caret_at` 只认与指针一样高的行：指针经过两行之间的缝隙时，会跳到隔壁栏或页边竖排的
+/// arXiv 编号上，选区忽然变成大半页。
+pub fn drag_to(tp: &TextPage, p: Point, from: Option<usize>) -> Option<(usize, usize)> {
+    let off = |a: f32, b: f32, v: f32| (a - v).max(v - b).max(0.0);
+    let dx = |l: &TextLine| off(l.bbox.x0, l.bbox.x1, p.x);
+    let dy = |l: &TextLine| off(l.bbox.y0, l.bbox.y1, p.y);
+    let stacked = |a: &TextLine, b: &TextLine| a.bbox.x0 < b.bbox.x1 && b.bbox.x0 < a.bbox.x1;
+    let upright = |l: &TextLine| l.chars.len() > 3 && l.bbox.height() > 3.0 * l.bbox.width();
+    let home = from.and_then(|i| tp.lines.get(i));
+    // 竖排的行只有从它上面开始拖才算。
+    let lines = || tp.lines.iter().enumerate().filter(|(_, l)| !upright(l) || home.map_or(l.bbox.contains(p), upright));
+    // 行上下的缝隙也算这一行的。
+    let level = || lines().filter(|(_, l)| dy(l) <= 0.4 * l.bbox.height().min(14.0));
+    let beside = level().min_by(|a, b| dx(a.1).total_cmp(&dx(b.1))).map(|x| x.1).filter(|l| dx(l) == 0.0 || home.is_none_or(|h| stacked(h, l)));
+    let (i, line) = match beside {
+        // 同一栏里取最近的一行：拖过短行的末尾仍在这一行。
+        Some(c) => {
+            let far = |l: &TextLine| (dy(l), dx(l), (p.y - l.bbox.center().y).abs());
+            level().filter(|(_, l)| stacked(c, l)).min_by(|a, b| far(a.1).partial_cmp(&far(b.1)).unwrap_or(std::cmp::Ordering::Equal))
+        }
+        // 插图、段间的空白，或者只有别栏的字和指针一样高。
+        None => {
+            let far = |l: &TextLine| dy(l) + 4.0 * dx(l);
+            lines().filter(|(_, l)| dx(l) == 0.0 || home.is_none_or(|h| stacked(h, l))).min_by(|a, b| far(a.1).total_cmp(&far(b.1)))
+        }
+    }?;
+    let b = line.bbox;
+    Some((i, tp.caret_at(Point { x: p.x.clamp(b.x0, b.x1), y: b.center().y })))
 }
 
 /// 把分行的文字接成一段：断开的英文词去掉连字符，中文之间不留空格。

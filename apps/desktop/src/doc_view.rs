@@ -181,7 +181,8 @@ pub struct DocView {
     hover: Option<(Side, usize, Spot)>,
     marks: [Vec<Mark>; 2],
     selection: Option<(Side, Selection)>,
-    dragging: bool,
+    /// 正在拖选：光标所在的页和行。
+    dragging: Option<(usize, usize)>,
     over_link: bool,
     glide: Option<Glide>,
     zoomed: Option<Instant>,
@@ -249,7 +250,7 @@ impl DocView {
             hover: None,
             marks: Default::default(),
             selection: None,
-            dragging: false,
+            dragging: None,
             over_link: false,
             glide: None,
             zoomed: None,
@@ -504,9 +505,9 @@ impl DocView {
                 2 => Granularity::Word,
                 _ => Granularity::Line,
             };
-            let at = if g == Granularity::Char { Some(tp.caret_at(p)) } else { tp.char_near(p) };
-            self.selection = at.map(|i| (side, Selection::start(&tp, i, g)));
-            self.dragging = self.selection.is_some();
+            let at = if g == Granularity::Char { align::drag_to(&tp, p, None) } else { tp.char_near(p).and_then(|i| Some((tp.line_of(i)?, i))) };
+            self.selection = at.map(|(_, i)| (side, Selection::start(&tp, i, g)));
+            self.dragging = at.map(|(line, _)| (page, line));
         }
         self.mark(cx);
         cx.notify();
@@ -514,15 +515,17 @@ impl DocView {
 
     fn mouse_move(&mut self, side: Side, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         let at = self.local(side, e.position);
-        if self.dragging {
+        if let Some((on, line)) = self.dragging {
             if let Some((from, sel)) = &mut self.selection
                 && *from == side
                 && let Some((page, p)) = self.cam.nearest(at)
                 && let State::Ready(s) = &self.state
                 && let Ok(tp) = if side == Side::Left { s.left() } else { &s.right().doc }.text_page(page)
+                && let Some((line, caret)) = align::drag_to(&tp, p, (on == page).then_some(line))
             {
                 let before = *sel;
-                sel.extend(&tp, tp.caret_at(p));
+                self.dragging = Some((page, line));
+                sel.extend(&tp, caret);
                 if *sel != before {
                     cx.notify();
                 }
@@ -553,7 +556,7 @@ impl DocView {
     }
 
     fn mouse_up(&mut self, side: Side, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.dragging) {
+        if self.dragging.take().is_none() {
             return;
         }
         if self.selection.is_none_or(|(_, s)| s.is_empty()) {
@@ -926,7 +929,7 @@ impl DocView {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .cursor(if self.over_link && !self.dragging { CursorStyle::PointingHand } else { CursorStyle::IBeam })
+            .cursor(if self.over_link && self.dragging.is_none() { CursorStyle::PointingHand } else { CursorStyle::IBeam })
             .on_mouse_down(MouseButton::Left, cx.listener(move |v, e, window, cx| v.mouse_down(side, e, window, cx)))
             .on_mouse_move(cx.listener(move |v, e, _, cx| v.mouse_move(side, e, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(move |v, e, window, cx| v.mouse_up(side, e, window, cx)))
