@@ -615,11 +615,12 @@ impl DocView {
             .collect()
     }
 
+    /// 复制选区：分行的文字接成一段，行末断开的英文词接回去。
     pub fn copy(&self, cx: &mut App) {
         if let Some((side, sel)) = &self.selection
             && let Some(text) = self.doc(*side).and_then(|d| d.selection_text(sel).ok()).filter(|t| !t.is_empty())
         {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            cx.write_to_clipboard(ClipboardItem::new_string(align::flowing(&text)));
         }
     }
 
@@ -627,7 +628,9 @@ impl DocView {
     fn pick(&mut self, cx: &mut Context<Self>) {
         let Some((side, sel)) = self.selection else { return };
         let Some(session) = self.session().cloned() else { return };
-        let Some(text) = self.doc(side).and_then(|d| d.selection_text(&sel).ok()).map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty()) else {
+        let Some(text) =
+            self.doc(side).and_then(|d| d.selection_text(&sel).ok()).map(|t| align::flowing(&t).split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty())
+        else {
             return;
         };
         let Some((page, rects)) = self.selected().into_iter().max_by_key(|(_, r)| r.len()).filter(|(_, r)| !r.is_empty()) else { return };
