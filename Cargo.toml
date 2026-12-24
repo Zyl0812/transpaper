@@ -48,3 +48,4 @@ hayro-jpeg2000 = { path = "vendor/darkline/vendor/hayro-jpeg2000" }
 hayro-jbig2 = { path = "vendor/darkline/vendor/hayro-jbig2" }
 zune-jpeg = { path = "vendor/darkline/vendor/zune-jpeg" }
 vello_common = { path = "vendor/darkline/vendor/vello_common" }
+vello_cpu = { path = "vendor/darkline/vendor/vello_cpu" }
